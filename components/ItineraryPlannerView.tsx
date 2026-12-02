@@ -402,7 +402,7 @@ export function ItineraryPlannerView({
                 ? day.dayOfWeek
                 : getDayOfWeekFromDateStr(day.dateStr || tripSnap.startDate),
             intentText: text,
-            intentBlocks: buildDayBlocks(day.kind, startTime, endTime),
+            intentBlocks: buildDayBlocks(day.kind, startTime, endTime, text),
           }),
         });
         const data = await res.json();
@@ -434,6 +434,9 @@ export function ItineraryPlannerView({
       // Re-parse any natural language text right before generating so city/days/times always match what the user wrote!
       if (text.trim()) {
         t = applyParsedToTrip(t, parseTripFromText(text, places));
+      } else if (!showAdvancedOptions && t.arrivalTime >= '14:00') {
+        // Don't let an old afternoon time from a previous session make a fresh 1-tap day trip start at 15:00
+        t = { ...t, arrivalTime: '10:00' };
       }
       const targetCity = t.city || getDest(t.destId).city;
       if (t.hotel.needsGeocode && (t.numDays > 1 || t.singleDayEnd === 'hotel')) {
@@ -463,7 +466,7 @@ export function ItineraryPlannerView({
       }
       setGeneratingDay(null);
     },
-    [fetchDayPlans, geocodeHotel, patchDay, places]
+    [fetchDayPlans, geocodeHotel, patchDay, places, showAdvancedOptions]
   );
 
   /** Re-plan just one day, avoiding places already used on the other days */

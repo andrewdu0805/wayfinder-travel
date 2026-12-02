@@ -17,15 +17,59 @@ import {
 } from '@/types/place';
 
 function normalizeShortName(name: string): string {
-  return name
+  return (name || '')
+    .replace(/臺/g, '台')
     .replace(/\([^)]*\)|（[^）]*）|【[^】]*】/g, '')
     .replace(/\s+/g, '')
     .trim();
 }
 
+function stripBrandSuffix(shortName: string): string {
+  return shortName
+    .replace(
+      /(?:日本料理|日式料理|創意料理|無菜單料理|台菜餐廳|海鮮餐廳|義式餐廳|法式餐廳|美式餐廳|料理|餐廳|餐館|食堂|小館|小吃店|小吃|總店|本店|創始店|老店|老字號|門市|分店|旗艦店|概念店|專賣店|專賣)+$/g,
+      ''
+    )
+    .trim();
+}
+
+const GENERIC_MENTION_STOPWORDS = new Set([
+  '台北',
+  '台北市',
+  '新北',
+  '新北市',
+  '台南',
+  '台南市',
+  '高雄',
+  '高雄市',
+  '台中',
+  '台中市',
+  '嘉義',
+  '宜蘭',
+  '花蓮',
+  '明天',
+  '今天',
+  '後天',
+  '一日',
+  '行程',
+  '旅遊',
+  '午餐',
+  '中餐',
+  '晚餐',
+  '早餐',
+  '吃飯',
+  '用餐',
+  '下午茶',
+  '點心',
+  '小吃',
+  '附近',
+  '順路',
+  '市區',
+]);
+
 /**
  * Parse natural language prompt for:
- * 1. Pinned / Must-visit places (e.g. "指定中餐要在鴨肉珍吃")
+ * 1. Pinned / Must-visit places (e.g. "中午要在美觀園吃飯" -> matches "美觀園日本料理", "美觀園", etc.)
  * 2. Explicitly excluded places in prompt (e.g. "不想去駁二", "不要去婆婆冰")
  */
 function parsePromptConstraints(
@@ -33,27 +77,81 @@ function parsePromptConstraints(
   allPlaces: SavedPlace[]
 ): {
   pinnedBySubCat: Map<string, SavedPlace>;
+  pinnedMealSlot: 'lunch' | 'dinner' | null;
   excludedIdsInPrompt: Set<string>;
 } {
   const pinnedBySubCat = new Map<string, SavedPlace>();
   const excludedIdsInPrompt = new Set<string>();
-  const cleanPrompt = (promptText || '').trim();
-  if (!cleanPrompt) return { pinnedBySubCat, excludedIdsInPrompt };
+  let pinnedMealSlot: 'lunch' | 'dinner' | null = null;
+  const cleanPrompt = (promptText || '').replace(/臺/g, '台').trim();
+  if (!cleanPrompt) {
+    return { pinnedBySubCat, pinnedMealSlot, excludedIdsInPrompt };
+  }
+
+  // Extract explicit place mentions from natural Chinese phrasing
+  const extractedMentions: Array<{ text: string; idx: number }> = [];
+  const mentionPatterns = [
+    /(?:要在|想去|想吃|要去|要吃|想逛|去|在|到|吃|逛|買)「?([\u4e00-\u9fffA-Za-z0-9]{2,12})」?(?:吃飯|用餐|吃午餐|吃中餐|吃晚餐|吃點心|喝咖啡|吃|喝|逛|買|玩|看)/g,
+    /「([^」]{2,15})」/g,
+  ];
+  for (const re of mentionPatterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(cleanPrompt)) !== null) {
+      const candidate = (m[1] || '')
+        .replace(/^(?:在|去|到|吃|逛|買|的)/, '')
+        .replace(/(?:吃飯|用餐|吃午餐|吃晚餐|午餐|晚餐|中餐)$/, '')
+        .trim();
+      if (candidate.length >= 2 && !GENERIC_MENTION_STOPWORDS.has(candidate)) {
+        extractedMentions.push({ text: candidate, idx: m.index });
+      }
+    }
+  }
 
   for (const p of allPlaces) {
     const shortName = normalizeShortName(p.name);
     if (shortName.length < 2) continue;
-    const idx = cleanPrompt.indexOf(shortName);
-    if (idx === -1) continue;
+    const coreBrand = stripBrandSuffix(shortName);
 
-    const prefixSlice = cleanPrompt.slice(Math.max(0, idx - 8), idx);
+    let matchedIdx = cleanPrompt.indexOf(shortName);
+    if (matchedIdx === -1 && coreBrand.length >= 2) {
+      matchedIdx = cleanPrompt.indexOf(coreBrand);
+    }
+    if (matchedIdx === -1) {
+      for (const mention of extractedMentions) {
+        if (
+          shortName.includes(mention.text) ||
+          (coreBrand.length >= 2 && mention.text.includes(coreBrand))
+        ) {
+          matchedIdx = mention.idx;
+          break;
+        }
+      }
+    }
+    if (matchedIdx === -1) continue;
+
+    const prefixSlice = cleanPrompt.slice(Math.max(0, matchedIdx - 10), matchedIdx);
+    const aroundSlice = cleanPrompt.slice(
+      Math.max(0, matchedIdx - 10),
+      Math.min(cleanPrompt.length, matchedIdx + 16)
+    );
     if (/不想去|不要去|排除|跳過|不去|換掉/.test(prefixSlice)) {
       excludedIdsInPrompt.add(p.id);
     } else {
       pinnedBySubCat.set(p.sub_category, p);
+      if (
+        p.sub_category === 'meal' ||
+        p.sub_category === 'street_food' ||
+        p.primary_category === 'restaurant'
+      ) {
+        if (/中午|午餐|中餐/.test(aroundSlice)) {
+          pinnedMealSlot = 'lunch';
+        } else if (/晚上|晚餐|宵夜/.test(aroundSlice)) {
+          pinnedMealSlot = 'dinner';
+        }
+      }
     }
   }
-  return { pinnedBySubCat, excludedIdsInPrompt };
+  return { pinnedBySubCat, pinnedMealSlot, excludedIdsInPrompt };
 }
 
 function parseIntentSequenceFromText(
@@ -678,12 +776,15 @@ export async function POST(req: NextRequest) {
     }
 
     const explicitTargetCity: string = (body.targetCity || '').trim();
-    const { pinnedBySubCat, excludedIdsInPrompt } = parsePromptConstraints(
+    const primaryConstraints = parsePromptConstraints(
       intentText,
       explicitTargetCity
         ? allPlaces.filter((p) => p.city === explicitTargetCity)
         : allPlaces
     );
+    const { pinnedBySubCat, excludedIdsInPrompt } = primaryConstraints;
+    let pinnedMealSlot = primaryConstraints.pinnedMealSlot;
+
     // Fallback across all cities if pinned place wasn't in explicitTargetCity
     if (pinnedBySubCat.size === 0 && intentText.trim()) {
       const globalPinned = parsePromptConstraints(intentText, allPlaces);
@@ -693,6 +794,7 @@ export async function POST(req: NextRequest) {
       for (const id of globalPinned.excludedIdsInPrompt) {
         excludedIdsInPrompt.add(id);
       }
+      if (!pinnedMealSlot) pinnedMealSlot = globalPinned.pinnedMealSlot;
     }
 
     const firstPinned = Array.from(pinnedBySubCat.values())[0] || null;
@@ -827,9 +929,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Graceful city-wide fallback: if strict neighborhood radius found < 3 places in targetCity, expand across targetCity
-    if (spatialCandidates.length < 3 && targetCity) {
+    // Ensure sightseeing diversity AND city-wide fallback when strict neighborhood radius lacks attractions or total places
+    const sightseeingCount = spatialCandidates.filter(
+      (c) => c.primary_category !== 'restaurant'
+    ).length;
+    if ((spatialCandidates.length < 3 || sightseeingCount < 2) && targetCity) {
       const existingIds = new Set(spatialCandidates.map((c) => c.id));
+      const extraSightseeing: SavedPlace[] = [];
+      const extraAll: SavedPlace[] = [];
       for (const p of allPlaces) {
         if (existingIds.has(p.id) || p.city !== targetCity) continue;
         if (excludedIdsInPrompt.has(p.id) || p.visit_status === 'visited_skip') continue;
@@ -841,8 +948,30 @@ export async function POST(req: NextRequest) {
           p.latitude,
           p.longitude
         );
-        if (dist <= 25000) {
-          spatialCandidates.push({ ...p, distance_meters: dist });
+        if (dist <= 20000) {
+          const item = { ...p, distance_meters: dist };
+          if (p.primary_category !== 'restaurant') extraSightseeing.push(item);
+          extraAll.push(item);
+        }
+      }
+      extraSightseeing.sort(
+        (a, b) => (a.distance_meters ?? 99999) - (b.distance_meters ?? 99999)
+      );
+      for (const s of extraSightseeing.slice(0, 6)) {
+        if (!existingIds.has(s.id)) {
+          spatialCandidates.push(s);
+          existingIds.add(s.id);
+        }
+      }
+      if (spatialCandidates.length < 3) {
+        extraAll.sort(
+          (a, b) => (a.distance_meters ?? 99999) - (b.distance_meters ?? 99999)
+        );
+        for (const item of extraAll.slice(0, 10)) {
+          if (!existingIds.has(item.id)) {
+            spatialCandidates.push(item);
+            existingIds.add(item.id);
+          }
         }
       }
     }
@@ -877,25 +1006,29 @@ export async function POST(req: NextRequest) {
       },
     ];
 
+    const resolvePinnedForBlock = (block?: IntentStepBlock): SavedPlace | undefined => {
+      if (!block?.sub_category) return undefined;
+      if (block.id === 'd-dinner' && pinnedMealSlot === 'lunch') return undefined;
+      if (block.id === 'd-lunch' && pinnedMealSlot === 'dinner') return undefined;
+      return (
+        pinnedBySubCat.get(block.sub_category) ||
+        (block.sub_category === 'meal'
+          ? pinnedBySubCat.get('street_food')
+          : undefined)
+      );
+    };
+
     for (let stepIdx = 0; stepIdx < sequence.length; stepIdx++) {
       const block = sequence[stepIdx];
       const isLastStep = stepIdx === sequence.length - 1;
       const isSecondToLastStep = stepIdx === sequence.length - 2;
-      const pinnedPlace = block.sub_category
-        ? pinnedBySubCat.get(block.sub_category) ||
-          (block.sub_category === 'meal'
-            ? pinnedBySubCat.get('street_food')
-            : undefined)
-        : undefined;
+      const pinnedPlace = resolvePinnedForBlock(block);
 
       const nextBlock =
         stepIdx + 1 < sequence.length ? sequence[stepIdx + 1] : undefined;
-      const nextPinned = nextBlock?.sub_category
-        ? pinnedBySubCat.get(nextBlock.sub_category) ||
-          (nextBlock.sub_category === 'meal'
-            ? pinnedBySubCat.get('street_food')
-            : undefined)
-        : undefined;
+      const nextPinned = resolvePinnedForBlock(nextBlock);
+
+      const isSightseeingBlock = block.primary_category !== 'restaurant';
 
       const matchesBlockSubCat = (candSub: string, targetSub?: string) => {
         if (!targetSub) return true;
@@ -927,6 +1060,14 @@ export async function POST(req: NextRequest) {
               (cand) =>
                 !branch.usedIds.has(cand.id) &&
                 matchesBlockSubCat(cand.sub_category, block.sub_category)
+            );
+          }
+          // Sightseeing fallback: if no exact museum/landmark in area, pick ANY non-restaurant attraction (trail/landmark/museum/park/market)
+          if (pool.length === 0 && isSightseeingBlock) {
+            pool = spatialCandidates.filter(
+              (cand) =>
+                !branch.usedIds.has(cand.id) &&
+                cand.primary_category !== 'restaurant'
             );
           }
           // If user specifically asked for street_food and none exist in radius, gracefully fall back to meal

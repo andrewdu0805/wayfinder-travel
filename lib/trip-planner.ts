@@ -485,10 +485,12 @@ export function buildTripDays(trip: TripState): TripDay[] {
 export function buildDayBlocks(
   kind: DayKind,
   startTime: string,
-  endTime: string
+  endTime: string,
+  intentText = ''
 ): IntentStepBlock[] {
   const s = timeToMins(startTime);
-  const e = endTime ? timeToMins(endTime) : 21 * 60;
+  const e = endTime ? timeToMins(endTime) : 18 * 60 + 30;
+  const wantsDinner = /晚餐|晚上吃|宵夜/.test(intentText);
   const blocks: IntentStepBlock[] = [];
   const push = (
     id: string,
@@ -500,24 +502,25 @@ export function buildDayBlocks(
     blocks.push({ id, label, primary_category, sub_category, only_unvisited });
 
   if (s <= 11 * 60 && e >= 12 * 60) {
-    push('d-museum', '🏛️ 上午：沒去過的展館', 'museum_culture', 'museum', true);
+    push('d-museum', '🏛️ 上午景點', 'museum_culture', 'museum', true);
   }
-  if (s <= 13 * 60 + 30 && e >= 12 * 60 + 30) {
+  if (s <= 13 * 60 + 30 && e >= 12 * 60) {
     push('d-lunch', '🍴 午餐', 'restaurant', 'meal');
   }
-  if (s <= 14 * 60 + 30 && e >= 17 * 60) {
-    push('d-landmark', '⛩️ 下午：古蹟／地標', 'museum_culture', 'landmark');
+  if (s <= 15 * 60 && e >= 16 * 60) {
+    push('d-landmark', '⛩️ 下午景點／漫步', 'museum_culture', 'landmark');
   }
-  if (s <= 16 * 60 && e >= 15 * 60 + 30) {
+  if (s <= 16 * 60 + 30 && e >= 15 * 60 + 30) {
     push('d-snack', '☕ 下午茶／點心', 'restaurant', 'snack_dessert');
   }
-  if (e >= 19 * 60 && s <= 18 * 60) {
+  if ((wantsDinner || (endTime && e >= 19 * 60)) && s <= 18 * 60) {
     push('d-dinner', '🍽️ 晚餐', 'restaurant', 'meal');
   }
-  if (kind === 'departure' || kind === 'single') {
-    push('d-souvenir', '🎁 回程前買伴手禮', 'restaurant', 'souvenir');
+  if (kind === 'departure' || (kind === 'single' && blocks.length <= 4)) {
+    push('d-souvenir', '🎁 順路買伴手禮', 'restaurant', 'souvenir');
   }
   if (blocks.length === 0) {
+    push('d-landmark', '⛩️ 順路景點', 'museum_culture', 'landmark');
     push('d-meal', '🍴 用餐', 'restaurant', 'meal');
   }
   return blocks;
@@ -772,7 +775,17 @@ export function parseTripFromText(
   }
 
   const ctrl = parseNaturalTextControls(clean);
-  if (ctrl.detectedStart) out.arrivalTime = ctrl.detectedStart;
+  if (ctrl.detectedStart) {
+    out.arrivalTime = ctrl.detectedStart;
+  } else if (/下午開始|午後|下午茶行程|下午半日/.test(clean)) {
+    out.arrivalTime = '14:00';
+  } else if (/傍晚|晚上開始|晚餐行程|夜市行程/.test(clean)) {
+    out.arrivalTime = '17:30';
+  } else if (
+    /一日|一天|單日|整天|早上|上午|中午|午餐|中餐|行程|玩/.test(clean)
+  ) {
+    out.arrivalTime = '10:00';
+  }
   if (ctrl.detectedDep) out.departureTime = ctrl.detectedDep;
   if (ctrl.detectedMode) out.travelMode = ctrl.detectedMode;
 
