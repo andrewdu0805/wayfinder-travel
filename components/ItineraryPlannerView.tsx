@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CalendarDays,
   Clock,
   ExternalLink,
   Loader2,
@@ -13,6 +12,7 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  Settings2,
   Sparkles,
   Train,
   Trash2,
@@ -28,6 +28,7 @@ import {
   estimateTravelMins,
 } from '@/lib/geo-utils';
 import {
+  ALL_CITY_CENTERS,
   DAY_KIND_LABEL,
   DEFAULT_TRIP_TEXT,
   TRIP_STORAGE_KEY,
@@ -61,24 +62,24 @@ import { EatNowWidget } from './EatNowWidget';
 
 const QUICK_DIALOG_PRESETS = [
   {
-    badge: '🧳 3天2夜：高鐵到台南・住台南大飯店（機車）',
-    text: DEFAULT_TRIP_TEXT,
+    badge: '🚶 單日慢遊：中西區步行順路行程',
+    text: '明天想去台南中西區玩一日行程，用步行的安排近一點的店',
   },
   {
-    badge: '🏨 2天1夜：火車到台南・住晶英（步行慢遊）',
-    text: '明天 10:00 坐火車到台南，住台南晶英酒店一晚，隔天下午 3 點搭火車回去，交通工具是步行',
+    badge: '🥢 指定美食：高雄鹽埕・中午吃鴨肉珍',
+    text: '明天去高雄鹽埕一日遊，中午要在鴨肉珍吃，騎機車',
   },
   {
-    badge: '🚄 當天來回：10:30 到台南・16:30 搭高鐵（機車）',
-    text: '我 10:30 到台南，16:30 要坐高鐵回程，交通工具是機車，幫我安排順路行程',
+    badge: '🚄 趕車一日遊：10:30 到台南・16:30 高鐵回程',
+    text: '明天 10:30 搭高鐵到台南一日遊，16:30 搭高鐵回程，騎機車',
   },
   {
-    badge: '🚶 單日：台南中西區・步行近距離',
-    text: '明天 10:30 要去台南旅遊，大概都是在中西區活動，交通工具是步行，所以安排近一點的地點。',
+    badge: '🏨 2天1夜：住台南晶英酒店（步行）',
+    text: '明天 10:00 坐火車到台南，住台南晶英酒店一晚，隔天下午 4 點搭火車回去，步行',
   },
   {
-    badge: '🦆 單日：高雄鹽埕・指定中餐吃鴨肉珍',
-    text: '我明天 10:30 要去高雄，幫我安排鹽埕區之旅，不過指定中餐要在鴨肉珍吃，交通工具是步行',
+    badge: '🧳 3天2夜：住台南大飯店（機車）',
+    text: '明天 10:30 坐高鐵到台南，住台南大飯店兩晚，第三天下午 4 點半搭高鐵回程，騎機車',
   },
 ];
 
@@ -88,9 +89,83 @@ const MODE_OPTIONS: Array<{ mode: TravelMode; label: string }> = [
   { mode: 'DRIVE', label: '🚗 開車' },
 ];
 
-function shortAnchorName(a: TripAnchor | null | undefined): string {
-  if (!a) return '不指定';
-  return a.name;
+/**
+ * Compute the best starting hub for a city directly from the user's saved places
+ * (prefers any district mentioned in text, otherwise the densest saved district in that city).
+ */
+function resolveSavedPlacesHub(
+  city: string,
+  places: SavedPlace[],
+  promptText: string,
+  fallback: { latitude: number; longitude: number }
+): { name: string; district: string; latitude: number; longitude: number } {
+  const inCity = places.filter(
+    (p) =>
+      p.city === city &&
+      p.visit_status !== 'visited_skip' &&
+      typeof p.latitude === 'number' &&
+      typeof p.longitude === 'number'
+  );
+  if (inCity.length === 0) {
+    return {
+      name: `📍 ${city}市中心`,
+      district: '',
+      latitude: fallback.latitude,
+      longitude: fallback.longitude,
+    };
+  }
+
+  // Group by district
+  const byDist = new Map<string, SavedPlace[]>();
+  for (const p of inCity) {
+    const d = p.district || city;
+    const arr = byDist.get(d) || [];
+    arr.push(p);
+    byDist.set(d, arr);
+  }
+
+  // 1) If prompt mentions one of these districts, center on that district
+  let chosenDist = '';
+  let chosenList: SavedPlace[] = [];
+  for (const [dist, list] of byDist.entries()) {
+    const shortDist = dist.replace(/[區鄉鎮市]$/, '');
+    if (
+      dist !== city &&
+      shortDist.length >= 2 &&
+      (promptText.includes(dist) || promptText.includes(shortDist))
+    ) {
+      chosenDist = dist;
+      chosenList = list;
+      break;
+    }
+  }
+
+  // 2) Otherwise pick the district with the most saved places
+  if (chosenList.length === 0) {
+    let bestCount = -1;
+    for (const [dist, list] of byDist.entries()) {
+      if (list.length > bestCount) {
+        bestCount = list.length;
+        chosenDist = dist;
+        chosenList = list;
+      }
+    }
+  }
+
+  const avgLat =
+    chosenList.reduce((sum, p) => sum + p.latitude, 0) / chosenList.length;
+  const avgLng =
+    chosenList.reduce((sum, p) => sum + p.longitude, 0) / chosenList.length;
+
+  return {
+    name:
+      chosenDist && chosenDist !== city
+        ? `📍 ${city}・${chosenDist}`
+        : `📍 ${city}`,
+    district: chosenDist !== city ? chosenDist : '',
+    latitude: Number(avgLat.toFixed(6)),
+    longitude: Number(avgLng.toFixed(6)),
+  };
 }
 
 interface ItineraryPlannerViewProps {
@@ -112,7 +187,7 @@ export function ItineraryPlannerView({
     null
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showTripSettings, setShowTripSettings] = useState(false);
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
   const [customHotelInput, setCustomHotelInput] = useState('');
   const [isLookingUpHotel, setIsLookingUpHotel] = useState(false);
 
@@ -123,14 +198,34 @@ export function ItineraryPlannerView({
   const recognitionRef = useRef<any>(null);
   const latestTranscriptRef = useRef<string>('');
 
-  const dest = getDest(trip.destId);
-  const stations = stationsForDest(trip.destId);
+  const activeCity = trip.city || getDest(trip.destId).city;
+  const dest = getDest(trip.destId, activeCity);
+  const stations = stationsForDest(trip.destId, activeCity);
   const hotelOptions = hotelsForTrip(trip);
   const activeDay: TripDay | undefined =
     trip.days[trip.activeDayIndex] || trip.days[0];
   const plans = activeDay?.plans || [];
   const activePlanIndex = activeDay?.activePlanIndex || 0;
   const activePlan = plans[activePlanIndex] || null;
+  const isMultiDay = trip.numDays > 1;
+
+  // Build clean city list prioritized by the user's actual saved places!
+  const cityOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of places) {
+      if (!p.city || p.visit_status === 'visited_skip') continue;
+      counts.set(p.city, (counts.get(p.city) || 0) + 1);
+    }
+    const savedCities = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([city, count]) => ({ city, count }));
+
+    const savedSet = new Set(savedCities.map((s) => s.city));
+    const otherCities = Object.keys(ALL_CITY_CENTERS).filter(
+      (c) => !savedSet.has(c)
+    );
+    return { savedCities, otherCities };
+  }, [places]);
 
   // -------------------------------------------------------------------------
   // Day-level state helpers
@@ -166,8 +261,7 @@ export function ItineraryPlannerView({
   // Hotel lookup (custom hotel typed by user)
   // -------------------------------------------------------------------------
   const geocodeHotel = useCallback(
-    async (hotel: TripAnchor, destId: string): Promise<TripAnchor> => {
-      const city = getDest(destId).city;
+    async (hotel: TripAnchor, city: string): Promise<TripAnchor> => {
       try {
         const res = await fetch('/api/smart-parse', {
           method: 'POST',
@@ -209,26 +303,41 @@ export function ItineraryPlannerView({
       text: string,
       skipped: string[]
     ): Promise<{ plans: ItineraryPlan[]; error: string | null }> => {
-      const d = getDest(tripSnap.destId);
+      const targetCity = tripSnap.city || getDest(tripSnap.destId).city;
+      const d = getDest(tripSnap.destId, targetCity);
+
+      const hub = resolveSavedPlacesHub(targetCity, places, text, {
+        latitude: d.latitude,
+        longitude: d.longitude,
+      });
+
+      const hasExplicitStartStation = day.startAnchor.anchor_type !== 'center';
       const searchCenterAnchor =
         day.startAnchor.anchor_type === 'hotel'
           ? day.startAnchor
           : day.endAnchor?.anchor_type === 'hotel'
           ? day.endAnchor
           : null;
+
       const searchCenter = searchCenterAnchor
         ? {
             latitude: searchCenterAnchor.latitude,
             longitude: searchCenterAnchor.longitude,
           }
-        : { latitude: d.latitude, longitude: d.longitude };
+        : { latitude: hub.latitude, longitude: hub.longitude };
 
-      // Start point (far-away HSR stations: begin routing from the transfer station in town)
-      let origin = {
-        name: day.startAnchor.name,
-        latitude: day.startAnchor.latitude,
-        longitude: day.startAnchor.longitude,
-      };
+      let origin = hasExplicitStartStation
+        ? {
+            name: day.startAnchor.name,
+            latitude: day.startAnchor.latitude,
+            longitude: day.startAnchor.longitude,
+          }
+        : {
+            name: hub.name,
+            latitude: hub.latitude,
+            longitude: hub.longitude,
+          };
+
       let startTime = day.startTime;
       if (day.startAnchor.transfer) {
         const tr = day.startAnchor.transfer;
@@ -240,7 +349,6 @@ export function ItineraryPlannerView({
         startTime = addMinutesToTime(startTime, tr.mins);
       }
 
-      // End point
       let endAnchor: {
         name: string;
         anchor_type: 'hotel' | 'hsr' | 'train';
@@ -276,12 +384,14 @@ export function ItineraryPlannerView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             strictDay: true,
+            targetCity,
+            autoCenterOnPinned: !hasExplicitStartStation && !endAnchor,
             places: places.filter(
               (p) => !excludeIds.has(p.id) && !skipped.includes(p.id)
             ),
             origin,
             searchCenter,
-            radiusMeters: tripSnap.travelMode === 'WALK' ? 2200 : 9000,
+            radiusMeters: tripSnap.travelMode === 'WALK' ? 3000 : 12000,
             startTime,
             returnDepartureTime: endTime || undefined,
             endAnchor,
@@ -301,7 +411,7 @@ export function ItineraryPlannerView({
             plans: [],
             error:
               data.error ||
-              '這天附近找不到符合條件的收藏地點（可能都排在其他天了），可改用機車或到「地點清單」多收藏幾間。',
+              `在「${targetCity}」找不到足夠的收藏地點（可能當日公休或尚未收藏），可切換交通方式或先到「地點清單」新增幾間！`,
           };
         }
         return { plans: data.plans, error: null };
@@ -321,9 +431,14 @@ export function ItineraryPlannerView({
       setErrorMsg(null);
       setOpenSwapStopIndex(null);
       let t = baseTrip;
-      if (t.hotel.needsGeocode) {
+      // Re-parse any natural language text right before generating so city/days/times always match what the user wrote!
+      if (text.trim()) {
+        t = applyParsedToTrip(t, parseTripFromText(text, places));
+      }
+      const targetCity = t.city || getDest(t.destId).city;
+      if (t.hotel.needsGeocode && (t.numDays > 1 || t.singleDayEnd === 'hotel')) {
         setGeneratingDay(0);
-        const h = await geocodeHotel(t.hotel, t.destId);
+        const h = await geocodeHotel(t.hotel, targetCity);
         t = {
           ...t,
           hotel: h,
@@ -348,7 +463,7 @@ export function ItineraryPlannerView({
       }
       setGeneratingDay(null);
     },
-    [fetchDayPlans, geocodeHotel, patchDay]
+    [fetchDayPlans, geocodeHotel, patchDay, places]
   );
 
   /** Re-plan just one day, avoiding places already used on the other days */
@@ -376,7 +491,7 @@ export function ItineraryPlannerView({
   );
 
   // -------------------------------------------------------------------------
-  // Persistence: keep the trip on this device so it's still there during the trip
+  // Persistence
   // -------------------------------------------------------------------------
   useEffect(() => {
     let loaded = false;
@@ -384,22 +499,37 @@ export function ItineraryPlannerView({
       const raw = localStorage.getItem(TRIP_STORAGE_KEY);
       if (raw) {
         const saved = JSON.parse(raw);
-        if (saved?.trip?.days?.length > 0 && saved.trip.hotel) {
-          const baseStartDate = saved.trip.startDate || getLocalDateStr(1);
-          const normalizedDays = saved.trip.days.map((d: TripDay, idx: number) => {
-            const dateStr = d.dateStr || addDaysToDateStr(baseStartDate, idx);
-            const dayOfWeek =
-              typeof d.dayOfWeek === 'number'
-                ? d.dayOfWeek
-                : getDayOfWeekFromDateStr(dateStr);
-            return { ...d, dateStr, dayOfWeek };
-          });
+        if (saved?.trip?.destId && Array.isArray(saved.trip.days)) {
+          const baseStartDate: string =
+            saved.trip.startDate || getLocalDateStr(1);
+          const normalizedDays: TripDay[] = saved.trip.days.map(
+            (d: TripDay, idx: number) => {
+              const dateStr = d.dateStr || addDaysToDateStr(baseStartDate, idx);
+              const dayOfWeek =
+                typeof d.dayOfWeek === 'number' && Number.isFinite(d.dayOfWeek)
+                  ? d.dayOfWeek
+                  : getDayOfWeekFromDateStr(dateStr);
+              return { ...d, dateStr, dayOfWeek };
+            }
+          );
+          const savedCity =
+            saved.trip.city || getDest(saved.trip.destId).city;
           setTrip({
             ...saved.trip,
+            city: savedCity,
             startDate: baseStartDate,
             days: normalizedDays,
           });
-          if (typeof saved.intentText === 'string') setIntentText(saved.intentText);
+          // Clear old verbose 3-day demo sentence if it was untouched from legacy version
+          const savedText =
+            typeof saved.intentText === 'string' ? saved.intentText : '';
+          if (
+            savedText.includes('住台南大飯店兩晚，第三天下午 4 點半搭高鐵回台北')
+          ) {
+            setIntentText('');
+          } else {
+            setIntentText(savedText);
+          }
           if (Array.isArray(saved.sessionSkippedIds)) {
             setSessionSkippedIds(saved.sessionSkippedIds);
           }
@@ -413,7 +543,16 @@ export function ItineraryPlannerView({
     }
     setIsTripHydrated(true);
     if (!loaded && places.length > 0) {
-      generateAllDays(createDefaultTrip(), DEFAULT_TRIP_TEXT, []);
+      const topCity = cityOptions.savedCities[0]?.city || '台南市';
+      const matchingPreset =
+        PRESET_DESTINATIONS.find((d) => d.city === topCity) ||
+        PRESET_DESTINATIONS[0];
+      const initial = {
+        ...createDefaultTrip(),
+        destId: matchingPreset.id,
+        city: topCity,
+      };
+      generateAllDays(initial, '', []);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -534,7 +673,6 @@ export function ItineraryPlannerView({
     setOpenSwapStopIndex(null);
   };
 
-  // Places already scheduled on other days (so swaps don't create repeats)
   const usedOnOtherDays = new Set<string>();
   for (const d of trip.days) {
     if (!activeDay || d.dayIndex === activeDay.dayIndex) continue;
@@ -584,16 +722,20 @@ export function ItineraryPlannerView({
   };
 
   // -------------------------------------------------------------------------
-  // Trip settings
+  // Trip settings handlers
   // -------------------------------------------------------------------------
   const updateTrip = (patch: Partial<TripState>) =>
     setTrip((t) => ({ ...t, ...patch }));
 
-  const handleChangeDest = (destId: string) => {
+  const handleSelectCity = (nextCity: string) => {
+    const matchedPreset =
+      PRESET_DESTINATIONS.find((d) => d.city === nextCity) ||
+      PRESET_DESTINATIONS[0];
     setTrip((t) => ({
       ...t,
-      destId,
-      hotel: defaultHotelForDest(destId),
+      destId: matchedPreset.id,
+      city: nextCity,
+      hotel: defaultHotelForDest(matchedPreset.id, nextCity),
       customHotels: [],
       arrivalStationId: '',
       departureStationId: '',
@@ -617,7 +759,7 @@ export function ItineraryPlannerView({
       longitude: dest.longitude,
       needsGeocode: true,
     };
-    const located = await geocodeHotel(draft, trip.destId);
+    const located = await geocodeHotel(draft, activeCity);
     setTrip((t) => ({
       ...t,
       hotel: located,
@@ -630,29 +772,15 @@ export function ItineraryPlannerView({
     setIsLookingUpHotel(false);
   };
 
-  /** Change where you sleep on a given night; next morning starts from the same hotel */
-  const handleChangeDayHotel = (dayIdx: number, hotelId: string) => {
-    const h = hotelOptions.find((x) => x.id === hotelId);
-    if (!h) return;
-    setTrip((t) => ({
-      ...t,
-      days: t.days.map((d) => {
-        if (d.dayIndex === dayIdx) return { ...d, endAnchor: h };
-        if (d.dayIndex === dayIdx + 1 && d.startAnchor.anchor_type === 'hotel') {
-          return { ...d, startAnchor: h };
-        }
-        return d;
-      }),
-    }));
-  };
-
   const handleIntentTextChange = (newText: string) => {
     setIntentText(newText);
-    setTrip((t) => applyParsedToTrip(t, parseTripFromText(newText)));
+    if (newText.trim()) {
+      setTrip((t) => applyParsedToTrip(t, parseTripFromText(newText, places)));
+    }
   };
 
   const applyFullSentence = (text: string) => {
-    const fresh = tripFromText(text, trip.destId, trip.travelMode);
+    const fresh = tripFromText(text, trip.destId, trip.travelMode, places);
     setIntentText(text);
     setSessionSkippedIds([]);
     generateAllDays(fresh, text, []);
@@ -684,7 +812,7 @@ export function ItineraryPlannerView({
 
     if (!SpeechRecognitionAPI) {
       setErrorMsg(
-        '您的瀏覽器不支援直接網頁語音辨識，請點選下方輸入框，再按手機鍵盤上的「🎤 麥克風」語音輸入！'
+        '此瀏覽器不支援直接語音辨識，請點選輸入框後按手機鍵盤上的「🎤 麥克風」說話！'
       );
       document.getElementById('planner-large-dialog')?.focus();
       return;
@@ -699,7 +827,7 @@ export function ItineraryPlannerView({
       latestTranscriptRef.current = '';
       setIntentText('');
       setVoiceStatusMsg(
-        '🎙️ 請開始說話（例如：「明天10點半坐高鐵到台南，住台南大飯店兩晚，第三天下午4點半搭高鐵回去，騎機車」）'
+        '🎙️ 請直接說想去哪（例如：「明天去台北玩一日行程，中午在美觀園吃飯」）'
       );
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -718,10 +846,10 @@ export function ItineraryPlannerView({
         setIsListening(false);
         if (event.error === 'not-allowed') {
           setErrorMsg(
-            '請允許瀏覽器的「麥克風權限」，或點選輸入框使用手機鍵盤上的「🎤 麥克風」語音輸入。'
+            '請允許麥克風權限，或點選輸入框用手機鍵盤上的「🎤 麥克風」說話。'
           );
         } else if (event.error !== 'aborted') {
-          setVoiceStatusMsg('語音辨識已結束，可點擊按鈕重新說話');
+          setVoiceStatusMsg('語音辨識已結束，可再次點擊說話');
         }
       };
 
@@ -729,7 +857,7 @@ export function ItineraryPlannerView({
         setIsListening(false);
         const finalSpoken = latestTranscriptRef.current.trim();
         if (finalSpoken) {
-          setVoiceStatusMsg('✅ 已聽懂您的行程需求，正在逐日安排...');
+          setVoiceStatusMsg('✅ 已聽懂需求，正在安排順路行程...');
           applyFullSentence(finalSpoken);
         } else {
           setVoiceStatusMsg(null);
@@ -740,22 +868,14 @@ export function ItineraryPlannerView({
       recognition.start();
       setIsListening(true);
     } catch {
-      setErrorMsg('無法啟動麥克風，請確認瀏覽器麥克風權限或使用手機鍵盤語音輸入');
+      setErrorMsg('無法啟動麥克風，請改用手機鍵盤語音輸入');
       setIsListening(false);
     }
   };
 
-  // -------------------------------------------------------------------------
-  // Render helpers
-  // -------------------------------------------------------------------------
-  const isMultiDay = trip.numDays > 1;
-  const activeEndIsHotel = activeDay?.endAnchor?.anchor_type === 'hotel';
-  const activeEndIsStation =
-    activeDay?.endAnchor?.anchor_type === 'hsr' ||
-    activeDay?.endAnchor?.anchor_type === 'train';
-
   const handleAddEatNowPlace = (placeToAdd: SavedPlace) => {
     if (!activePlan) {
+      handleSelectCity(placeToAdd.city || activeCity);
       setIntentText((prev) =>
         prev.includes(placeToAdd.name)
           ? prev
@@ -826,57 +946,63 @@ export function ItineraryPlannerView({
     );
   };
 
+  const hasAdvancedConfigured =
+    Boolean(trip.arrivalStationId) ||
+    Boolean(trip.departureStationId) ||
+    isMultiDay ||
+    trip.singleDayEnd !== 'none';
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 w-full max-w-full min-w-0">
       {/* ==================== 🍽️ 現在想吃什麼？（依目前行政區快速找吃） ==================== */}
       <EatNowWidget
-        defaultCity={dest.city}
-        defaultDistrict={dest.district}
+        defaultCity={activeCity}
+        defaultDistrict="ALL"
         activeDayOfWeek={activeDay?.dayOfWeek}
         onAddPlaceToItinerary={handleAddEatNowPlace}
         onOpenSettingsModal={onOpenSettingsModal}
       />
 
-      {/* ==================== 對話窗 ＋ 旅程設定 ==================== */}
-      <section className="rounded-3xl border-2 border-amber-400/80 bg-white p-4 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-500 text-white shadow-xs shrink-0">
-              <Sparkles className="h-6 w-6" />
+      {/* ==================== ✨ 極簡直覺排行程（免填一堆表單！） ==================== */}
+      <section className="rounded-3xl border-2 border-amber-400/80 bg-white p-3.5 sm:p-6 shadow-sm space-y-3.5 min-w-0">
+        {/* 標題列 ＋ 語音／範例／清空（自動換行，絕不超出手機畫面！） */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-2xl bg-amber-500 text-white shadow-xs shrink-0">
+              <Sparkles className="h-5 w-5" />
             </span>
-            <div>
-              <h2 className="text-lg sm:text-2xl font-extrabold text-stone-900 leading-snug">
-                🗣️ 直接用說的排行程
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-xl font-extrabold text-stone-900 leading-snug">
+                ✨ 簡單排順路行程
               </h2>
-              <p className="text-xs sm:text-sm font-bold text-stone-500">
-                支援多天行程：幾天幾夜、住哪間飯店、高鐵／火車時間，說一次就逐日排好
+              <p className="text-xs font-bold text-stone-500 truncate">
+                選城市直接排，或說一句話指定想吃的店
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto min-w-0">
             <button
               id="btn-voice-dictation"
               type="button"
               onClick={handleToggleVoiceInput}
-              className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-sm sm:text-base font-extrabold shadow-xs transition-all cursor-pointer bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap ${
+              className={`flex-1 min-w-[120px] sm:flex-initial inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs sm:text-sm font-extrabold shadow-xs transition-all cursor-pointer bg-rose-600 text-white hover:bg-rose-700 ${
                 isListening ? 'animate-pulse ring-4 ring-rose-200' : ''
               }`}
             >
               {isListening ? (
                 <>
-                  <MicOff className="h-4 w-4 shrink-0" />
-                  <span>🔴 正在聽... (點此完成)</span>
+                  <MicOff className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">🔴 聽取中（點此完成）</span>
                 </>
               ) : (
                 <>
-                  <Mic className="h-4 w-4 shrink-0" />
-                  <span>🎤 開口說行程</span>
+                  <Mic className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">🎤 用說的</span>
                 </>
               )}
             </button>
 
-            {/* 極簡範例下拉選單（不佔任何額外高度） */}
             <select
               aria-label="載入範例行程"
               value=""
@@ -886,7 +1012,7 @@ export function ItineraryPlannerView({
                   applyFullSentence(e.target.value);
                 }
               }}
-              className="w-24 sm:w-28 rounded-xl border-2 border-stone-300 bg-stone-50 px-2 py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
+              className="w-20 sm:w-24 rounded-xl border-2 border-stone-300 bg-stone-50 px-2 py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
             >
               <option value="">💡 範例</option>
               {QUICK_DIALOG_PRESETS.map((preset, i) => (
@@ -902,10 +1028,9 @@ export function ItineraryPlannerView({
                 onClick={() => {
                   setIntentText('');
                   setVoiceStatusMsg(null);
-                  document.getElementById('planner-large-dialog')?.focus();
                 }}
                 title="清空輸入框"
-                className="inline-flex items-center gap-1 rounded-xl border-2 border-stone-300 bg-stone-50 px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-600 hover:bg-stone-100 cursor-pointer shrink-0 whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-xl border-2 border-stone-300 bg-stone-50 px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-600 hover:bg-stone-100 cursor-pointer shrink-0"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>清空</span>
@@ -914,181 +1039,243 @@ export function ItineraryPlannerView({
           </div>
         </div>
 
+        {/* 步驟 1：最直覺的 3 個快選（去哪玩 ＋ 哪一天 ＋ 幾天／交通） */}
+        <div className="grid grid-cols-2 gap-2 min-w-0">
+          <label className="space-y-1 min-w-0">
+            <span className="block text-xs font-extrabold text-stone-600">
+              📍 去哪玩
+            </span>
+            <select
+              aria-label="選擇旅遊城市"
+              value={activeCity}
+              onChange={(e) => handleSelectCity(e.target.value)}
+              className="w-full min-w-0 truncate rounded-xl border-2 border-stone-300 bg-stone-50 px-2.5 py-2 text-sm sm:text-base font-extrabold text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none cursor-pointer"
+            >
+              {cityOptions.savedCities.length > 0 && (
+                <optgroup label="⭐ 已收藏地點的城市">
+                  {cityOptions.savedCities.map((c) => (
+                    <option key={c.city} value={c.city}>
+                      {c.city} ({c.count}間)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {cityOptions.otherCities.length > 0 && (
+                <optgroup label="其他城市">
+                  {cityOptions.otherCities.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+
+          <label className="space-y-1 min-w-0">
+            <span className="block text-xs font-extrabold text-stone-600 truncate">
+              🗓️ 日期（{formatShortDateWithWeekday(trip.startDate)}）
+            </span>
+            <input
+              type="date"
+              value={trip.startDate || ''}
+              onChange={(e) => {
+                const nextDate = e.target.value || getLocalDateStr(1);
+                setTrip((prev) => ({
+                  ...prev,
+                  startDate: nextDate,
+                  days: prev.days.map((d, idx) => {
+                    const dateStr = addDaysToDateStr(nextDate, idx);
+                    return {
+                      ...d,
+                      dateStr,
+                      dayOfWeek: getDayOfWeekFromDateStr(dateStr),
+                    };
+                  }),
+                }));
+              }}
+              className="w-full min-w-0 rounded-xl border-2 border-stone-300 bg-stone-50 px-2 py-1.5 text-sm sm:text-base font-extrabold text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
+            />
+          </label>
+        </div>
+
+        {/* 天數快選 ＋ 交通方式（單點切換、完全免填字） */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+          {/* 玩幾天 */}
+          <div className="grid grid-cols-4 gap-1 rounded-xl border border-stone-200 bg-stone-100 p-1 min-w-0">
+            {[
+              { days: 1, label: '一日遊' },
+              { days: 2, label: '2天1夜' },
+              { days: 3, label: '3天2夜' },
+            ].map((opt) => (
+              <button
+                key={opt.days}
+                type="button"
+                onClick={() => updateTrip({ numDays: opt.days })}
+                className={`min-w-0 truncate rounded-lg py-1.5 px-1 text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                  trip.numDays === opt.days
+                    ? 'bg-stone-900 text-white shadow-2xs'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+
+            {trip.numDays > 3 ? (
+              <div className="flex items-center justify-between rounded-lg bg-stone-900 text-white px-1 py-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => updateTrip({ numDays: trip.numDays - 1 })}
+                  className="p-0.5 cursor-pointer"
+                  aria-label="減少天數"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <span className="text-xs font-extrabold">{trip.numDays}天</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateTrip({ numDays: Math.min(7, trip.numDays + 1) })
+                  }
+                  className="p-0.5 cursor-pointer"
+                  aria-label="增加天數"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => updateTrip({ numDays: 4 })}
+                className="min-w-0 truncate rounded-lg py-1.5 px-1 text-xs sm:text-sm font-extrabold text-stone-600 hover:text-stone-900 cursor-pointer"
+              >
+                4天+
+              </button>
+            )}
+          </div>
+
+          {/* 交通工具 */}
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-stone-200 bg-stone-100 p-1 min-w-0">
+            {MODE_OPTIONS.map((m) => (
+              <button
+                key={m.mode}
+                type="button"
+                onClick={() => updateTrip({ travelMode: m.mode })}
+                className={`min-w-0 truncate rounded-lg py-1.5 px-1 text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                  trip.travelMode === m.mode
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 語音提示列 */}
         {voiceStatusMsg && (
           <div
-            className={`rounded-2xl px-4 py-2.5 text-sm sm:text-base font-extrabold flex items-center justify-between gap-2 ${
+            className={`rounded-2xl px-3.5 py-2 text-xs sm:text-sm font-extrabold flex flex-wrap items-center justify-between gap-2 ${
               isListening
                 ? 'bg-rose-50 border-2 border-rose-300 text-rose-900'
                 : 'bg-emerald-50 border border-emerald-300 text-emerald-900'
             }`}
           >
-            <span>{voiceStatusMsg}</span>
+            <span className="min-w-0 break-words">{voiceStatusMsg}</span>
             {isListening && (
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
-                className="rounded-xl bg-rose-600 px-3 py-1 text-xs sm:text-sm font-extrabold text-white shrink-0"
+                className="rounded-xl bg-rose-600 px-3 py-1 text-xs font-extrabold text-white shrink-0"
               >
-                說完了・開始排程
+                說完了・開始排
               </button>
             )}
           </div>
         )}
 
+        {/* 選填一句話願望框（不填也能直接排！） */}
         <textarea
           id="planner-large-dialog"
           rows={2}
           value={intentText}
           onChange={(e) => handleIntentTextChange(e.target.value)}
-          placeholder="點擊上方「🎤 開口說行程」，或直接打字：&#10;「明天 10:30 坐高鐵到台南，住台南大飯店兩晚，第三天下午 4 點半搭高鐵回去，騎機車」"
-          className={`w-full rounded-2xl border-2 p-3 sm:p-4 text-base sm:text-lg font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none leading-snug transition-colors ${
+          placeholder="選填：想指定吃哪間或去哪區？（例如：中午要在美觀園吃飯、想吃在地小吃）不填也能直接按下方排程！"
+          className={`w-full min-w-0 rounded-2xl border-2 p-3 text-sm sm:text-base font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none leading-snug transition-colors ${
             isListening
               ? 'border-rose-500 bg-rose-50/40'
-              : 'border-stone-300 bg-stone-50/70 focus:border-amber-600 focus:bg-white'
+              : 'border-stone-200 bg-stone-50/70 focus:border-amber-600 focus:bg-white'
           }`}
         />
 
-        {/* ---------- 旅程設定（文字／語音會自動同步到這裡，也可手動調整） ---------- */}
-        <div className="rounded-2xl bg-stone-100/90 border border-stone-200 p-3 space-y-2.5">
+        {/* 一鍵主按鈕 */}
+        <button
+          id="btn-generate-itinerary"
+          type="button"
+          disabled={isGenerating}
+          onClick={() => {
+            setSessionSkippedIds([]);
+            generateAllDays(trip, intentText, []);
+          }}
+          className="w-full min-w-0 inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-600 px-4 py-3 text-base sm:text-lg font-black text-white shadow-sm hover:bg-amber-700 disabled:opacity-50 transition-all cursor-pointer"
+        >
+          {isGenerating ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin shrink-0" />
+              <span className="truncate">
+                正在安排第 {(generatingDay ?? 0) + 1} 天順路行程...
+              </span>
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-5 w-5 shrink-0" />
+              <span className="truncate">
+                ✨{' '}
+                {isMultiDay
+                  ? `一鍵排出 ${activeCity} ${nightsLabel(trip.numDays)}行程`
+                  : `一鍵排 ${activeCity} 順路行程`}
+              </span>
+            </>
+          )}
+        </button>
+
+        {/* 選填進階設定（預設完全收合，有要設飯店／高鐵火車時間才打開！） */}
+        <div className="pt-1 border-t border-stone-100">
           <button
             type="button"
-            onClick={() => setShowTripSettings((v) => !v)}
-            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+            onClick={() => setShowAdvancedOptions((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-xs sm:text-sm font-bold text-stone-500 hover:bg-stone-50 hover:text-stone-800 cursor-pointer min-w-0"
           >
-            <span className="inline-flex items-center gap-1.5 text-sm sm:text-base font-extrabold text-stone-900 min-w-0">
-              <CalendarDays className="h-4 w-4 text-amber-700 shrink-0" />
-              <span className="whitespace-nowrap">
-                {dest.city.replace(/[市縣府]$/, '')}・{nightsLabel(trip.numDays)}・
-                {formatShortDateWithWeekday(trip.startDate)}出發
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Settings2 className="h-3.5 w-3.5 text-stone-400 shrink-0" />
+              <span className="truncate">
+                選填進階：指定出發時間、高鐵／火車或住宿飯店
+                {hasAdvancedConfigured && !showAdvancedOptions ? '（已設定）' : ''}
               </span>
-              {isMultiDay && (
-                <span className="text-xs sm:text-sm font-bold text-stone-500 truncate">
-                  ｜{shortAnchorName(trip.hotel)}
-                </span>
-              )}
             </span>
-            <span className="text-xs sm:text-sm font-bold text-amber-700 shrink-0 whitespace-nowrap">
-              {showTripSettings ? '收合 ▲' : '調整 ▼'}
+            <span className="shrink-0 text-amber-700 font-extrabold">
+              {showAdvancedOptions ? '收起 ▲' : '展開 ▼'}
             </span>
           </button>
 
-          {showTripSettings && (
-            <div className="space-y-3">
-              {/* 城市 ＋ 天數 ＋ 出發日期（自動判斷週幾與公休日） */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <label className="space-y-1">
-                  <span className="text-xs sm:text-sm font-extrabold text-stone-600">📍 目的地</span>
-                  <select
-                    value={trip.destId}
-                    onChange={(e) => handleChangeDest(e.target.value)}
-                    className="w-full rounded-xl border-2 border-stone-300 bg-white px-2.5 py-2 text-sm sm:text-base font-extrabold text-stone-900"
-                  >
-                    {PRESET_DESTINATIONS.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.shortLabel}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-xs sm:text-sm font-extrabold text-stone-600">
-                    🗓️ 出發日期（{formatShortDateWithWeekday(trip.startDate)}）
-                  </span>
-                  <input
-                    type="date"
-                    value={trip.startDate || ''}
-                    onChange={(e) => {
-                      const nextDate = e.target.value || getLocalDateStr(1);
-                      setTrip((prev) => ({
-                        ...prev,
-                        startDate: nextDate,
-                        days: prev.days.map((d, idx) => {
-                          const dateStr = addDaysToDateStr(nextDate, idx);
-                          return {
-                            ...d,
-                            dateStr,
-                            dayOfWeek: getDayOfWeekFromDateStr(dateStr),
-                          };
-                        }),
-                      }));
-                    }}
-                    className="w-full rounded-xl border-2 border-stone-300 bg-white px-2.5 py-1.5 text-sm sm:text-base font-extrabold text-stone-900"
-                  />
-                </label>
-                <div className="space-y-1">
-                  <span className="text-xs sm:text-sm font-extrabold text-stone-600">📅 天數</span>
-                  <div className="flex items-center justify-between rounded-xl border-2 border-stone-300 bg-white px-1 py-1">
-                    <button
-                      type="button"
-                      aria-label="減少天數"
-                      onClick={() => updateTrip({ numDays: Math.max(1, trip.numDays - 1) })}
-                      className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-stone-100 text-stone-700 cursor-pointer"
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <span className="text-sm sm:text-base font-extrabold text-stone-900 whitespace-nowrap">
-                      {nightsLabel(trip.numDays)}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="增加天數"
-                      onClick={() => updateTrip({ numDays: Math.min(7, trip.numDays + 1) })}
-                      className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-stone-100 text-stone-700 cursor-pointer"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* 住宿 */}
-              {(isMultiDay || trip.singleDayEnd === 'hotel') && (
-                <div className="space-y-1">
-                  <span className="text-xs sm:text-sm font-extrabold text-stone-600">🏨 住宿飯店</span>
-                  <select
-                    value={trip.hotel.id}
-                    onChange={(e) => handleSelectHotel(e.target.value)}
-                    className="w-full rounded-xl border-2 border-stone-300 bg-white px-2.5 py-2 text-sm sm:text-base font-extrabold text-stone-900"
-                  >
-                    {hotelOptions.map((h) => (
-                      <option key={h.id} value={h.id}>
-                        {h.name}
-                        {h.needsGeocode ? '（排程時查詢位置）' : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={customHotelInput}
-                      onChange={(e) => setCustomHotelInput(e.target.value)}
-                      placeholder="其他飯店：輸入名稱（例：煙波大飯店台南館）"
-                      className="flex-1 min-w-0 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-sm font-bold text-stone-900"
-                    />
-                    <button
-                      type="button"
-                      disabled={!customHotelInput.trim() || isLookingUpHotel}
-                      onClick={handleAddCustomHotel}
-                      className="rounded-xl bg-stone-800 px-3 py-1.5 text-sm font-extrabold text-white disabled:opacity-40 cursor-pointer shrink-0"
-                    >
-                      {isLookingUpHotel ? '查詢中...' : '設為住宿'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* 抵達 */}
-              <div className="grid grid-cols-12 gap-2 items-end">
-                <label className="col-span-7 space-y-1">
-                  <span className="text-xs sm:text-sm font-extrabold text-stone-600">
-                    🛬 {isMultiDay ? '第 1 天抵達' : '抵達／出發'}
+          {showAdvancedOptions && (
+            <div className="mt-2.5 rounded-2xl bg-stone-50 border border-stone-200 p-3 space-y-3 min-w-0">
+              {/* 出發車站與時間 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="space-y-1 min-w-0">
+                  <span className="text-xs font-extrabold text-stone-600">
+                    🛬 出發點（選填）
                   </span>
                   <select
                     value={trip.arrivalStationId}
-                    onChange={(e) => updateTrip({ arrivalStationId: e.target.value })}
-                    className="w-full rounded-xl border-2 border-stone-300 bg-white px-2 py-2 text-sm font-extrabold text-stone-900"
+                    onChange={(e) =>
+                      updateTrip({ arrivalStationId: e.target.value })
+                    }
+                    className="w-full min-w-0 truncate rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-900"
                   >
-                    <option value="">不指定（從市區出發）</option>
+                    <option value="">自動從收藏熱區出發</option>
                     {stations.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}
@@ -1096,27 +1283,34 @@ export function ItineraryPlannerView({
                     ))}
                   </select>
                 </label>
-                <label className="col-span-5 space-y-1">
-                  <span className="text-xs sm:text-sm font-extrabold text-stone-600">時間</span>
+
+                <label className="space-y-1 min-w-0">
+                  <span className="text-xs font-extrabold text-stone-600">
+                    ⏰ 幾點開始玩
+                  </span>
                   <input
                     type="time"
                     value={trip.arrivalTime}
-                    onChange={(e) => updateTrip({ arrivalTime: e.target.value })}
-                    className="w-full rounded-xl border-2 border-stone-300 bg-white px-2 py-1.5 text-base font-extrabold text-stone-900"
+                    onChange={(e) =>
+                      updateTrip({ arrivalTime: e.target.value })
+                    }
+                    className="w-full min-w-0 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-sm font-extrabold text-stone-900"
                   />
                 </label>
               </div>
 
-              {/* 單日：今天結束在 */}
+              {/* 多日或回飯店選項 */}
               {!isMultiDay && (
                 <div className="space-y-1">
-                  <span className="text-xs sm:text-sm font-extrabold text-stone-600">🏁 今天結束在</span>
+                  <span className="text-xs font-extrabold text-stone-600">
+                    🏁 行程結束點（選填）
+                  </span>
                   <div className="grid grid-cols-3 gap-1 rounded-xl border border-stone-300 bg-white p-1">
                     {(
                       [
-                        { key: 'none', label: '不指定' },
+                        { key: 'none', label: '自由結束' },
                         { key: 'hotel', label: '🏨 回飯店' },
-                        { key: 'station', label: '🚄 搭車回程' },
+                        { key: 'station', label: '🚄 趕車回程' },
                       ] as const
                     ).map((o) => (
                       <button
@@ -1131,7 +1325,7 @@ export function ItineraryPlannerView({
                                 : trip.departureStationId,
                           })
                         }
-                        className={`rounded-lg py-1.5 text-sm font-extrabold cursor-pointer ${
+                        className={`min-w-0 truncate rounded-lg py-1.5 px-1 text-xs font-extrabold cursor-pointer ${
                           trip.singleDayEnd === o.key
                             ? 'bg-stone-900 text-white'
                             : 'text-stone-600'
@@ -1144,17 +1338,54 @@ export function ItineraryPlannerView({
                 </div>
               )}
 
-              {/* 回程 */}
+              {(isMultiDay || trip.singleDayEnd === 'hotel') && (
+                <div className="space-y-1.5 min-w-0">
+                  <span className="text-xs font-extrabold text-stone-600">
+                    🏨 住宿飯店
+                  </span>
+                  <select
+                    value={trip.hotel.id}
+                    onChange={(e) => handleSelectHotel(e.target.value)}
+                    className="w-full min-w-0 truncate rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-900"
+                  >
+                    {hotelOptions.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex flex-wrap gap-1.5 min-w-0">
+                    <input
+                      type="text"
+                      value={customHotelInput}
+                      onChange={(e) => setCustomHotelInput(e.target.value)}
+                      placeholder="其他飯店名稱（例：煙波大飯店）"
+                      className="flex-1 min-w-[140px] rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs sm:text-sm font-bold text-stone-900"
+                    />
+                    <button
+                      type="button"
+                      disabled={!customHotelInput.trim() || isLookingUpHotel}
+                      onClick={handleAddCustomHotel}
+                      className="rounded-xl bg-stone-800 px-3 py-1.5 text-xs font-extrabold text-white disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      {isLookingUpHotel ? '查詢中...' : '套用'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {(isMultiDay || trip.singleDayEnd === 'station') && (
-                <div className="grid grid-cols-12 gap-2 items-end">
-                  <label className="col-span-7 space-y-1">
-                    <span className="text-xs sm:text-sm font-extrabold text-stone-600">
-                      🚄 {isMultiDay ? `第 ${trip.numDays} 天回程` : '回程搭車'}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="space-y-1 min-w-0">
+                    <span className="text-xs font-extrabold text-stone-600">
+                      🚄 回程車站
                     </span>
                     <select
                       value={trip.departureStationId}
-                      onChange={(e) => updateTrip({ departureStationId: e.target.value })}
-                      className="w-full rounded-xl border-2 border-rose-300 bg-white px-2 py-2 text-sm font-extrabold text-rose-900"
+                      onChange={(e) =>
+                        updateTrip({ departureStationId: e.target.value })
+                      }
+                      className="w-full min-w-0 truncate rounded-xl border border-rose-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-extrabold text-rose-900"
                     >
                       <option value="">不指定（不用趕車）</option>
                       {stations.map((s) => (
@@ -1164,100 +1395,37 @@ export function ItineraryPlannerView({
                       ))}
                     </select>
                   </label>
-                  <label className="col-span-5 space-y-1">
-                    <span className="text-xs sm:text-sm font-extrabold text-stone-600">發車</span>
+                  <label className="space-y-1 min-w-0">
+                    <span className="text-xs font-extrabold text-stone-600">
+                      發車時間
+                    </span>
                     <input
                       type="time"
                       value={trip.departureTime}
                       disabled={!trip.departureStationId}
-                      onChange={(e) => updateTrip({ departureTime: e.target.value })}
-                      className="w-full rounded-xl border-2 border-rose-300 bg-white px-2 py-1.5 text-base font-extrabold text-rose-900 disabled:opacity-40"
+                      onChange={(e) =>
+                        updateTrip({ departureTime: e.target.value })
+                      }
+                      className="w-full min-w-0 rounded-xl border border-rose-300 bg-white px-2.5 py-1.5 text-sm font-extrabold text-rose-900 disabled:opacity-40"
                     />
                   </label>
                 </div>
               )}
-
-              {/* 每天出門／回飯店 */}
-              {(isMultiDay || trip.singleDayEnd === 'hotel') && (
-                <div className="grid grid-cols-2 gap-2">
-                  {isMultiDay && (
-                    <label className="space-y-1">
-                      <span className="text-xs sm:text-sm font-extrabold text-stone-600">☀️ 每天幾點出門</span>
-                      <input
-                        type="time"
-                        value={trip.dailyStart}
-                        onChange={(e) => updateTrip({ dailyStart: e.target.value })}
-                        className="w-full rounded-xl border-2 border-stone-300 bg-white px-2 py-1.5 text-base font-extrabold text-stone-900"
-                      />
-                    </label>
-                  )}
-                  <label className="space-y-1">
-                    <span className="text-xs sm:text-sm font-extrabold text-stone-600">🌙 幾點回飯店</span>
-                    <input
-                      type="time"
-                      value={trip.dailyEnd}
-                      onChange={(e) => updateTrip({ dailyEnd: e.target.value })}
-                      className="w-full rounded-xl border-2 border-stone-300 bg-white px-2 py-1.5 text-base font-extrabold text-stone-900"
-                    />
-                  </label>
-                </div>
-              )}
-
-              {/* 交通工具 */}
-              <div className="grid grid-cols-3 gap-1 rounded-xl border border-stone-300 bg-white p-1">
-                {MODE_OPTIONS.map((m) => (
-                  <button
-                    key={m.mode}
-                    type="button"
-                    onClick={() => updateTrip({ travelMode: m.mode })}
-                    className={`rounded-lg py-1.5 text-sm sm:text-base font-extrabold transition-all cursor-pointer ${
-                      trip.travelMode === m.mode
-                        ? 'bg-stone-900 text-white'
-                        : 'text-stone-600 hover:text-stone-900'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
             </div>
           )}
-
-          <button
-            id="btn-generate-itinerary"
-            type="button"
-            disabled={isGenerating}
-            onClick={() => {
-              setSessionSkippedIds([]);
-              generateAllDays(trip, intentText, []);
-            }}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-5 py-2.5 text-base sm:text-lg font-extrabold text-white shadow-sm hover:bg-amber-700 disabled:opacity-50 transition-all cursor-pointer"
-          >
-            {isGenerating ? (
-              <>
-                <Loader2 className="h-5 w-5 animate-spin" />
-                正在安排第 {(generatingDay ?? 0) + 1} 天...
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-5 w-5" />
-                ✨ {isMultiDay ? `排出 ${trip.numDays} 天行程` : '立即安排順路行程'}
-              </>
-            )}
-          </button>
         </div>
       </section>
 
       {errorMsg && (
-        <div className="rounded-2xl border-2 border-red-200 bg-red-50 p-4 text-base font-bold text-red-700">
+        <div className="rounded-2xl border-2 border-red-200 bg-red-50 p-3.5 text-sm sm:text-base font-bold text-red-700 break-words">
           {errorMsg}
         </div>
       )}
 
-      {/* ==================== 每日頁籤 ==================== */}
+      {/* ==================== 多日頁籤（僅多天行程時顯示） ==================== */}
       {trip.days.length > 1 && (
-        <div className="sticky top-[132px] sm:top-36 z-20 -mx-1 px-1 py-1 bg-[#f7f5f0]/95 backdrop-blur-sm">
-          <div className="flex gap-2 overflow-x-auto pb-1">
+        <div className="sticky top-[96px] sm:top-28 z-20 -mx-1 px-1 py-1 bg-[#FAF8F5]/95 backdrop-blur-sm max-w-full">
+          <div className="flex gap-2 overflow-x-auto pb-1 max-w-full">
             {trip.days.map((d) => {
               const isActive = activeDay?.dayIndex === d.dayIndex;
               const stopsCount = d.plans[d.activePlanIndex]?.stops.length || 0;
@@ -1269,14 +1437,15 @@ export function ItineraryPlannerView({
                     updateTrip({ activeDayIndex: d.dayIndex });
                     setOpenSwapStopIndex(null);
                   }}
-                  className={`shrink-0 rounded-2xl border-2 px-3.5 py-2 text-left transition-all cursor-pointer ${
+                  className={`shrink-0 rounded-2xl border-2 px-3 py-2 text-left transition-all cursor-pointer ${
                     isActive
                       ? 'border-amber-600 bg-amber-600 text-white shadow-sm'
                       : 'border-stone-200 bg-white text-stone-800 hover:border-amber-400'
                   }`}
                 >
-                  <div className="text-base font-extrabold whitespace-nowrap">
-                    第 {d.dayIndex + 1} 天・{formatShortDateWithWeekday(d.dateStr, d.dayOfWeek)}
+                  <div className="text-sm font-extrabold whitespace-nowrap">
+                    第 {d.dayIndex + 1} 天・
+                    {formatShortDateWithWeekday(d.dateStr, d.dayOfWeek)}
                   </div>
                   <div
                     className={`text-xs font-bold whitespace-nowrap ${
@@ -1290,7 +1459,7 @@ export function ItineraryPlannerView({
                     ) : d.error ? (
                       '⚠️ 未排出'
                     ) : (
-                      `${DAY_KIND_LABEL[d.kind]}・${d.startTime} 起・${stopsCount} 站`
+                      `${DAY_KIND_LABEL[d.kind]}・${stopsCount} 站`
                     )}
                   </div>
                 </button>
@@ -1300,121 +1469,8 @@ export function ItineraryPlannerView({
         </div>
       )}
 
-      {/* ==================== 當日起訖設定 ==================== */}
-      {activeDay && (
-        <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-base sm:text-lg font-extrabold text-stone-900">
-              {trip.days.length > 1
-                ? `第 ${activeDay.dayIndex + 1} 天（${formatShortDateWithWeekday(activeDay.dateStr, activeDay.dayOfWeek)}）・${DAY_KIND_LABEL[activeDay.kind]}`
-                : `今日行程（${formatShortDateWithWeekday(activeDay.dateStr, activeDay.dayOfWeek)}）`}
-            </div>
-            <button
-              type="button"
-              disabled={isGenerating}
-              onClick={() => regenerateDay(activeDay.dayIndex, sessionSkippedIds)}
-              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-amber-600 bg-amber-50 px-3 py-1.5 text-sm font-extrabold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
-            >
-              {generatingDay === activeDay.dayIndex ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <RotateCcw className="h-4 w-4" />
-              )}
-              重排這天
-            </button>
-          </div>
-
-          {activePlan &&
-            activePlan.excluded_closed_places?.some((ex) =>
-              /公休|歇業|暫停營業/.test(ex.reason)
-            ) && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2 text-xs font-bold text-rose-800">
-                🚫 已自動避開當天公休／未營業店家以免撲空：
-                {activePlan.excluded_closed_places
-                  .filter((ex) => /公休|歇業|暫停營業/.test(ex.reason))
-                  .slice(0, 6)
-                  .map((ex) => `${ex.name}（${ex.reason.replace(/，自動排除以免撲空|，自動排除/, '')}）`)
-                  .join('、')}
-                {activePlan.excluded_closed_places.filter((ex) =>
-                  /公休|歇業|暫停營業/.test(ex.reason)
-                ).length > 6
-                  ? ' 等'
-                  : ''}
-              </div>
-            )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5 space-y-1.5">
-              <div className="text-xs font-extrabold text-emerald-800">🚩 出發</div>
-              <div className="text-sm sm:text-base font-extrabold text-stone-900">
-                {activeDay.startAnchor.name}
-              </div>
-              <input
-                type="time"
-                value={activeDay.startTime}
-                onChange={(e) => patchDay(activeDay.dayIndex, { startTime: e.target.value })}
-                className="rounded-lg border border-emerald-300 bg-white px-2 py-1 text-base font-extrabold text-stone-900"
-              />
-              {activeDay.startAnchor.transfer && (
-                <div className="text-xs font-bold text-emerald-900">
-                  🔁 {activeDay.startAnchor.transfer.note}（約 {activeDay.startAnchor.transfer.mins} 分），
-                  {addMinutesToTime(activeDay.startTime, activeDay.startAnchor.transfer.mins)} 起從
-                  {activeDay.startAnchor.transfer.viaName} 開始玩
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 space-y-1.5">
-              <div className="text-xs font-extrabold text-rose-800">
-                🏁 {activeEndIsHotel ? '今晚回飯店' : activeEndIsStation ? '搭車回程' : '結束（不指定終點）'}
-              </div>
-              {activeEndIsHotel && activeDay.kind !== 'single' ? (
-                <select
-                  value={activeDay.endAnchor?.id}
-                  onChange={(e) => handleChangeDayHotel(activeDay.dayIndex, e.target.value)}
-                  className="w-full rounded-lg border border-rose-300 bg-white px-2 py-1 text-sm font-extrabold text-stone-900"
-                >
-                  {hotelOptions.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="text-sm sm:text-base font-extrabold text-stone-900">
-                  {activeDay.endAnchor?.name || '玩到哪算到哪'}
-                </div>
-              )}
-              {activeDay.endAnchor && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="time"
-                    value={activeDay.endTime}
-                    onChange={(e) => patchDay(activeDay.dayIndex, { endTime: e.target.value })}
-                    className="rounded-lg border border-rose-300 bg-white px-2 py-1 text-base font-extrabold text-stone-900"
-                  />
-                  <span className="text-xs font-bold text-rose-800">
-                    {activeEndIsHotel ? '前回到飯店' : '發車'}
-                  </span>
-                </div>
-              )}
-              {activeDay.endAnchor?.transfer && activeDay.endTime && (
-                <div className="text-xs font-bold text-rose-900">
-                  🔁 需預留 {activeDay.endAnchor.transfer.mins} 分轉乘，
-                  {addMinutesToTime(activeDay.endTime, -activeDay.endAnchor.transfer.mins)} 前到
-                  {activeDay.endAnchor.transfer.viaName}
-                </div>
-              )}
-            </div>
-          </div>
-          <p className="text-xs font-bold text-stone-500">
-            修改時間或飯店後按「重排這天」；其他天已排的店不會重複出現。
-          </p>
-        </section>
-      )}
-
       {activeDay?.error && generatingDay !== activeDay.dayIndex && (
-        <div className="rounded-2xl border-2 border-amber-200 bg-amber-50 p-4 text-base font-bold text-amber-900">
+        <div className="rounded-2xl border-2 border-amber-200 bg-amber-50 p-3.5 text-sm sm:text-base font-bold text-amber-900 break-words">
           ⚠️ {activeDay.error}
         </div>
       )}
@@ -1426,19 +1482,20 @@ export function ItineraryPlannerView({
             setSessionSkippedIds([]);
             regenerateDay(activeDay.dayIndex, []);
           }}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-stone-100 px-3 py-2 text-sm font-bold text-stone-700 hover:bg-stone-200 cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-stone-100 px-3 py-1.5 text-xs sm:text-sm font-bold text-stone-700 hover:bg-stone-200 cursor-pointer"
         >
-          <RotateCcw className="h-4 w-4" />
+          <RotateCcw className="h-3.5 w-3.5" />
           復原換掉的店 ({sessionSkippedIds.length})
         </button>
       )}
 
-      {/* ==================== 排程結果：互動地圖 ＋ 大字時間軸 ==================== */}
-      {activePlan && (
-        <section className="space-y-5">
-          <div className="rounded-2xl border border-stone-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
+      {/* ==================== 排程結果：互動地圖 ＋ 順路時間軸 ==================== */}
+      {activePlan && activeDay && (
+        <section className="space-y-4 min-w-0">
+          <div className="rounded-2xl border border-stone-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3 min-w-0">
+            {/* 路線切換 ＋ 重排 ＋ 開啟 Google Maps 導航 */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 {plans.map((pl, idx) => (
                   <button
                     key={pl.id}
@@ -1447,7 +1504,7 @@ export function ItineraryPlannerView({
                       setActivePlanIndex(idx);
                       setOpenSwapStopIndex(null);
                     }}
-                    className={`rounded-xl px-3.5 py-2 text-sm sm:text-base font-extrabold transition-all cursor-pointer text-left ${
+                    className={`min-w-0 truncate rounded-xl px-3 py-1.5 text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
                       activePlanIndex === idx
                         ? 'bg-stone-900 text-white shadow-xs'
                         : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
@@ -1456,25 +1513,66 @@ export function ItineraryPlannerView({
                     {pl.title}
                   </button>
                 ))}
+
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() =>
+                    regenerateDay(activeDay.dayIndex, sessionSkippedIds)
+                  }
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs sm:text-sm font-extrabold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                >
+                  {generatingDay === activeDay.dayIndex ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  )}
+                  <span>重排這天</span>
+                </button>
               </div>
 
               <a
                 href={activePlan.google_maps_nav_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-base font-extrabold text-white shadow-xs hover:bg-teal-800 transition-colors"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2.5 text-sm sm:text-base font-extrabold text-white shadow-xs hover:bg-teal-800 transition-colors"
               >
-                <Navigation className="h-5 w-5" />
-                {trip.days.length > 1 ? `第 ${(activeDay?.dayIndex ?? 0) + 1} 天 Google Maps 導航` : '開啟 Google Maps 全程導航'}
-                <ExternalLink className="h-4 w-4" />
+                <Navigation className="h-4 w-4 shrink-0" />
+                <span className="truncate">
+                  {trip.days.length > 1
+                    ? `第 ${activeDay.dayIndex + 1} 天 Google Maps 導航`
+                    : '開啟 Google Maps 全程導航'}
+                </span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
               </a>
             </div>
 
+            {activePlan.excluded_closed_places?.some((ex) =>
+              /公休|歇業|暫停營業/.test(ex.reason)
+            ) && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2 text-xs font-bold text-rose-800 break-words">
+                🚫 已自動避開當天公休／未營業店家：
+                {activePlan.excluded_closed_places
+                  .filter((ex) => /公休|歇業|暫停營業/.test(ex.reason))
+                  .slice(0, 5)
+                  .map(
+                    (ex) =>
+                      `${ex.name}（${ex.reason.replace(
+                        /，自動排除以免撲空|，自動排除/,
+                        ''
+                      )}）`
+                  )
+                  .join('、')}
+              </div>
+            )}
+
             {activePlan.time_fit_note && (
-              <div className="rounded-xl border-2 border-teal-300 bg-teal-50/80 px-4 py-3 text-base font-extrabold text-teal-950 flex flex-wrap items-center justify-between gap-2">
-                <span>{activePlan.time_fit_note}</span>
+              <div className="rounded-xl border border-teal-300 bg-teal-50/80 px-3.5 py-2.5 text-xs sm:text-sm font-extrabold text-teal-950 flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 break-words">
+                  {activePlan.time_fit_note}
+                </span>
                 {activePlan.must_arrive_by && (
-                  <span className="rounded-lg bg-rose-100 border border-rose-300 px-3 py-1 text-sm font-extrabold text-rose-900">
+                  <span className="rounded-lg bg-rose-100 border border-rose-300 px-2.5 py-1 text-xs font-extrabold text-rose-900 shrink-0">
                     🎯 最晚進站：{activePlan.must_arrive_by}
                   </span>
                 )}
@@ -1482,95 +1580,107 @@ export function ItineraryPlannerView({
             )}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-5 lg:sticky lg:top-36">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start min-w-0">
+            <div className="lg:col-span-5 lg:sticky lg:top-32 min-w-0">
               <RouteVisualizerMap
                 origin={activePlan.origin}
-                candidates={places.filter((p) => p.city === dest.city)}
+                candidates={places.filter((p) => p.city === activeCity)}
                 activePlan={activePlan}
               />
             </div>
 
-            <div className="lg:col-span-7 space-y-4">
+            <div className="lg:col-span-7 space-y-3.5 min-w-0">
               {activePlan.stops.map((stop, idx) => (
                 <div
                   key={`${stop.place.id}-${idx}`}
-                  className="rounded-2xl border-2 border-stone-200 bg-white p-4 sm:p-5 shadow-xs space-y-3"
+                  className="rounded-2xl border-2 border-stone-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-2.5 min-w-0"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-xl bg-amber-600 px-3 py-1 text-base font-extrabold text-white">
-                        第 {stop.stop_order} 站・{stop.place.district}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="rounded-xl bg-amber-600 px-2.5 py-1 text-xs sm:text-sm font-extrabold text-white">
+                        第 {stop.stop_order} 站・{stop.place.district || activeCity}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded-xl bg-stone-100 px-3 py-1 text-base font-extrabold text-stone-900">
-                        <Clock className="h-4 w-4 text-amber-700" />
+                      <span className="inline-flex items-center gap-1 rounded-xl bg-stone-100 px-2.5 py-1 text-xs sm:text-sm font-extrabold text-stone-900">
+                        <Clock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
                         {stop.arrival_time} – {stop.departure_time}
                       </span>
                     </div>
-                    <span className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1 text-sm font-extrabold text-emerald-800">
-                      {stop.distance_meters_from_prev}m（移動 {stop.travel_mins_from_prev} 分・停留 {stop.stay_mins} 分）
+                    <span className="rounded-xl bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-extrabold text-emerald-800">
+                      移動 {stop.travel_mins_from_prev} 分・停留 {stop.stay_mins} 分
                     </span>
                   </div>
 
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-extrabold text-stone-900">
-                      {stop.place.name}
-                    </h3>
-                  </div>
+                  <h3 className="text-lg sm:text-2xl font-extrabold text-stone-900 break-words leading-snug">
+                    {stop.place.name}
+                  </h3>
 
-                  <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 px-4 py-2.5 text-base font-bold text-stone-800">
+                  <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 px-3 py-2 text-xs sm:text-sm font-bold text-stone-800 break-words">
                     {stop.ai_reason}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-100">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <button
                         type="button"
                         onClick={() => handleQuickRejectAndSwap(idx)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-base font-extrabold text-white hover:bg-amber-700 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-2.5 sm:px-3.5 py-1.5 text-xs sm:text-sm font-extrabold text-white hover:bg-amber-700 transition-colors cursor-pointer"
                       >
-                        🔀 秒換下一間
+                        🔀 換下一間
                       </button>
 
                       <button
                         type="button"
                         onClick={() =>
-                          setOpenSwapStopIndex(openSwapStopIndex === idx ? null : idx)
+                          setOpenSwapStopIndex(
+                            openSwapStopIndex === idx ? null : idx
+                          )
                         }
-                        className="inline-flex items-center gap-1.5 rounded-xl border-2 border-teal-600 bg-teal-50 px-3.5 py-1.5 text-base font-extrabold text-teal-900 hover:bg-teal-100 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-xl border border-teal-600 bg-teal-50 px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-extrabold text-teal-900 hover:bg-teal-100 transition-colors cursor-pointer"
                       >
-                        <Repeat className="h-4 w-4" />
-                        自選 ({stop.alternatives.filter((a) => !usedOnOtherDays.has(a.place.id)).length})
+                        <Repeat className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          自選 (
+                          {
+                            stop.alternatives.filter(
+                              (a) => !usedOnOtherDays.has(a.place.id)
+                            ).length
+                          }
+                          )
+                        </span>
                       </button>
 
                       {activePlan.stops.length > 1 && (
                         <button
                           type="button"
                           onClick={() => handleRemoveStop(idx)}
-                          className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-base font-bold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs sm:text-sm font-bold text-stone-600 hover:bg-stone-100 cursor-pointer"
                         >
-                          <X className="h-4 w-4" />
-                          略過
+                          <X className="h-3.5 w-3.5 shrink-0" />
+                          <span>略過</span>
                         </button>
                       )}
                     </div>
 
-                    <div className="inline-flex rounded-xl bg-stone-100 p-1 gap-1">
+                    <div className="inline-flex rounded-xl bg-stone-100 p-1 gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleTimelineCheckIn(idx, 'visited_revisit')}
-                        className={`rounded-lg px-3 py-1.5 text-sm sm:text-base font-extrabold cursor-pointer ${
+                        onClick={() =>
+                          handleTimelineCheckIn(idx, 'visited_revisit')
+                        }
+                        className={`rounded-lg px-2 sm:px-3 py-1 text-xs sm:text-sm font-extrabold cursor-pointer ${
                           stop.place.visit_status === 'visited_revisit'
                             ? 'bg-amber-600 text-white'
                             : 'text-stone-600 hover:text-stone-900'
                         }`}
                       >
-                        ❤️ 想再去
+                        ❤️ 再訪
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleTimelineCheckIn(idx, 'visited_skip')}
-                        className={`rounded-lg px-3 py-1.5 text-sm sm:text-base font-extrabold cursor-pointer ${
+                        onClick={() =>
+                          handleTimelineCheckIn(idx, 'visited_skip')
+                        }
+                        className={`rounded-lg px-2 sm:px-3 py-1 text-xs sm:text-sm font-extrabold cursor-pointer ${
                           stop.place.visit_status === 'visited_skip'
                             ? 'bg-stone-700 text-white'
                             : 'text-stone-600 hover:text-stone-900'
@@ -1582,37 +1692,41 @@ export function ItineraryPlannerView({
                   </div>
 
                   {openSwapStopIndex === idx && (
-                    <div className="rounded-xl border-2 border-teal-300 bg-teal-50/50 p-4 space-y-2.5">
-                      <div className="text-base font-extrabold text-teal-950">
+                    <div className="rounded-xl border-2 border-teal-300 bg-teal-50/50 p-3 space-y-2 min-w-0">
+                      <div className="text-xs sm:text-sm font-extrabold text-teal-950">
                         點選下方同類型店家即可立即替換：
                       </div>
-                      {stop.alternatives.filter((a) => !usedOnOtherDays.has(a.place.id)).length === 0 ? (
-                        <div className="text-base text-stone-500">
+                      {stop.alternatives.filter(
+                        (a) => !usedOnOtherDays.has(a.place.id)
+                      ).length === 0 ? (
+                        <div className="text-xs sm:text-sm text-stone-500">
                           附近無其他同分類備選店家（或已排在其他天）
                         </div>
                       ) : (
-                        <div className="space-y-2">
+                        <div className="space-y-1.5">
                           {stop.alternatives
                             .filter((a) => !usedOnOtherDays.has(a.place.id))
                             .map((alt) => (
                               <button
                                 key={alt.place.id}
                                 type="button"
-                                onClick={() => handleSwapStopWithAlternative(idx, alt.place)}
-                                className="w-full flex items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-4 py-3 text-left hover:border-teal-600 transition-colors cursor-pointer"
+                                onClick={() =>
+                                  handleSwapStopWithAlternative(idx, alt.place)
+                                }
+                                className="w-full min-w-0 flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-left hover:border-teal-600 transition-colors cursor-pointer"
                               >
-                                <div>
-                                  <div className="text-lg font-extrabold text-stone-900">
+                                <div className="min-w-0">
+                                  <div className="text-sm sm:text-base font-extrabold text-stone-900 truncate">
                                     {alt.place.name}
                                   </div>
-                                  <div className="text-sm sm:text-base text-stone-600">
+                                  <div className="text-xs text-stone-600 truncate">
                                     📍 {alt.place.district} · 距上一站{' '}
                                     {alt.distance_from_prev_meters}m（約{' '}
-                                    {alt.travel_mins_from_prev} 分鐘）
+                                    {alt.travel_mins_from_prev} 分）
                                   </div>
                                 </div>
-                                <span className="rounded-xl bg-teal-700 px-3.5 py-2 text-sm sm:text-base font-extrabold text-white shrink-0">
-                                  換這家 ➔
+                                <span className="rounded-xl bg-teal-700 px-2.5 py-1.5 text-xs font-extrabold text-white shrink-0">
+                                  換這家
                                 </span>
                               </button>
                             ))}
@@ -1626,48 +1740,56 @@ export function ItineraryPlannerView({
               {/* 終點卡片：回飯店 or 搭車 */}
               {activePlan.end_anchor && (
                 <div
-                  className={`rounded-2xl border-2 p-4 sm:p-5 shadow-xs space-y-2 ${
+                  className={`rounded-2xl border-2 p-3.5 sm:p-5 shadow-xs space-y-2 min-w-0 ${
                     activePlan.end_anchor.anchor_type === 'hotel'
                       ? 'border-indigo-400 bg-indigo-50/90'
                       : 'border-rose-500 bg-rose-50/90'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1 text-base font-extrabold text-white ${
-                        activePlan.end_anchor.anchor_type === 'hotel' ? 'bg-indigo-600' : 'bg-rose-600'
+                      className={`inline-flex items-center gap-1 rounded-xl px-3 py-1 text-xs sm:text-sm font-extrabold text-white ${
+                        activePlan.end_anchor.anchor_type === 'hotel'
+                          ? 'bg-indigo-600'
+                          : 'bg-rose-600'
                       }`}
                     >
                       {activePlan.end_anchor.anchor_type === 'hotel' ? (
                         '🌙 今日終點・回飯店休息'
                       ) : (
                         <>
-                          <Train className="h-4 w-4" />
+                          <Train className="h-3.5 w-3.5" />
                           🏁 搭車回程
                         </>
                       )}
                     </span>
-                    <span className="rounded-xl bg-white border border-stone-300 px-3 py-1 text-sm font-extrabold text-stone-800">
-                      距最後一站 {activePlan.end_anchor.distance_from_last_stop_meters}m（約 {activePlan.end_anchor.travel_mins_from_last_stop} 分鐘）
+                    <span className="rounded-xl bg-white border border-stone-300 px-2.5 py-0.5 text-xs font-extrabold text-stone-800">
+                      約 {activePlan.end_anchor.travel_mins_from_last_stop} 分鐘抵達
                     </span>
                   </div>
-                  <div className="text-xl sm:text-2xl font-extrabold text-stone-950">
-                    {activePlan.end_anchor.arrival_time} 抵達｜{activePlan.end_anchor.name}
+                  <div className="text-base sm:text-xl font-extrabold text-stone-950 break-words">
+                    {activePlan.end_anchor.arrival_time} 抵達｜
+                    {activePlan.end_anchor.name}
                   </div>
                   {activePlan.end_anchor.anchor_type !== 'hotel' &&
                     activePlan.end_anchor.return_departure_time && (
-                      <div className="text-base font-bold text-emerald-900 bg-emerald-100/90 border border-emerald-300 rounded-xl px-3.5 py-2">
-                        🎫 班次 {activePlan.end_anchor.return_departure_time} 發車，預計提早{' '}
-                        <strong>{activePlan.end_anchor.buffer_mins_remaining} 分鐘</strong> 抵達，不用趕車！
+                      <div className="text-xs sm:text-sm font-bold text-emerald-900 bg-emerald-100/90 border border-emerald-300 rounded-xl px-3 py-2">
+                        🎫 班次 {activePlan.end_anchor.return_departure_time}{' '}
+                        發車，預計提早{' '}
+                        <strong>
+                          {activePlan.end_anchor.buffer_mins_remaining} 分鐘
+                        </strong>{' '}
+                        抵達，不用趕車！
                       </div>
                     )}
                   {activePlan.end_anchor.anchor_type === 'hotel' &&
-                    activeDay &&
                     activeDay.dayIndex + 1 < trip.days.length && (
                       <button
                         type="button"
-                        onClick={() => updateTrip({ activeDayIndex: activeDay.dayIndex + 1 })}
-                        className="text-base font-extrabold text-indigo-800 underline cursor-pointer"
+                        onClick={() =>
+                          updateTrip({ activeDayIndex: activeDay.dayIndex + 1 })
+                        }
+                        className="text-sm font-extrabold text-indigo-800 underline cursor-pointer"
                       >
                         看第 {activeDay.dayIndex + 2} 天行程 ➔
                       </button>

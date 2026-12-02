@@ -677,19 +677,56 @@ export async function POST(req: NextRequest) {
       };
     }
 
-    // Center used for "nearby" filtering (multi-day: hotel / city center rather than a far-away HSR station)
-    const searchCenter: { latitude: number; longitude: number } =
+    const explicitTargetCity: string = (body.targetCity || '').trim();
+    const { pinnedBySubCat, excludedIdsInPrompt } = parsePromptConstraints(
+      intentText,
+      explicitTargetCity
+        ? allPlaces.filter((p) => p.city === explicitTargetCity)
+        : allPlaces
+    );
+    // Fallback across all cities if pinned place wasn't in explicitTargetCity
+    if (pinnedBySubCat.size === 0 && intentText.trim()) {
+      const globalPinned = parsePromptConstraints(intentText, allPlaces);
+      for (const [k, v] of globalPinned.pinnedBySubCat.entries()) {
+        pinnedBySubCat.set(k, v);
+      }
+      for (const id of globalPinned.excludedIdsInPrompt) {
+        excludedIdsInPrompt.add(id);
+      }
+    }
+
+    const firstPinned = Array.from(pinnedBySubCat.values())[0] || null;
+    if (firstPinned && explicitTargetCity !== firstPinned.city && firstPinned.city) {
+      targetCity = firstPinned.city;
+    } else if (explicitTargetCity) {
+      targetCity = explicitTargetCity;
+    }
+
+    // Center used for "nearby" filtering: if user pinned a place (e.g. "中午要在美觀園吃飯") and didn't lock a station/hotel, center right on that neighborhood!
+    let searchCenter: { latitude: number; longitude: number } =
       body.searchCenter && typeof body.searchCenter.latitude === 'number'
         ? body.searchCenter
         : origin;
 
-    // Check if user requested a specific compact district (e.g. "中西區", "鹽埕區")
-    const districtLockMatch = intentText.match(/(中西區|鹽埕區|大同區|台東區|安平區)/);
+    if (firstPinned && body.autoCenterOnPinned) {
+      searchCenter = {
+        latitude: firstPinned.latitude,
+        longitude: firstPinned.longitude,
+      };
+      origin = {
+        name: `📍 ${firstPinned.city}${firstPinned.district || ''}（${normalizeShortName(firstPinned.name)}周邊）`,
+        latitude: firstPinned.latitude,
+        longitude: firstPinned.longitude,
+      };
+    }
+
+    // Check if user requested a specific compact district (e.g. "中西區", "鹽埕區", "萬華區", "大安區")
+    const districtLockMatch = intentText.match(/([\u4e00-\u9fff]{2,3}區)/);
     const preferredDistrict = districtLockMatch ? districtLockMatch[1] : null;
     const isCompactWalkRequested =
       travelMode === 'WALK' || (!strictDay && /近一點|步行|走路/.test(intentText));
 
-    if (!strictDay && /中餐|午餐|中午|一日遊|旅遊|白天/.test(intentText) && startTime === '14:00') {
+    if (!strictDay && /中餐|午餐|中午|一日|旅遊|白天/.test(intentText) && startTime === '14:00') {
       startTime = '10:00';
     }
 
@@ -704,38 +741,44 @@ export async function POST(req: NextRequest) {
     const endBufferMins: number | undefined =
       typeof body.endBufferMins === 'number' ? body.endBufferMins : undefined;
 
-    const { pinnedBySubCat, excludedIdsInPrompt } = parsePromptConstraints(
-      intentText,
-      allPlaces
-    );
     const sequence =
       strictDay && intentBlocks.length > 0
         ? intentBlocks
         : parseIntentSequenceFromText(intentText, intentBlocks, pinnedBySubCat);
 
+    const targetDayOfWeek: number =
+      typeof body.dayOfWeek === 'number' && Number.isFinite(body.dayOfWeek)
+        ? ((body.dayOfWeek % 7) + 7) % 7
+        : new Date().getDay();
+
     const excludedClosedPlaces: Array<{ name: string; reason: string }> = [];
     const spatialCandidates: SavedPlace[] = [];
 
     for (const p of allPlaces) {
+      const isExplicitlyPinned = Array.from(pinnedBySubCat.values()).some(
+        (pin) => pin.id === p.id
+      );
+
+      if (explicitTargetCity && !isExplicitlyPinned && p.city !== targetCity) {
+        continue;
+      }
+
       const dist = calculateDistanceMeters(
         searchCenter.latitude,
         searchCenter.longitude,
         p.latitude,
         p.longitude
       );
-      if (dist > radiusMeters) continue;
+      if (!isExplicitlyPinned && dist > radiusMeters) continue;
 
-      const isExplicitlyPinned = Array.from(pinnedBySubCat.values()).some(
-        (pin) => pin.id === p.id
-      );
       if (
         isCompactWalkRequested &&
         !isExplicitlyPinned &&
-        ((preferredDistrict && p.district !== preferredDistrict) || dist > 1400)
+        ((preferredDistrict && p.district !== preferredDistrict) || dist > 2200)
       ) {
         excludedClosedPlaces.push({
           name: p.name,
-          reason: `距離起點 ${(dist / 1000).toFixed(1)}km（${p.district}），超出「🚶 步行近距離街區」範圍，改於🛵機車模式解鎖`,
+          reason: `距離起點 ${(dist / 1000).toFixed(1)}km（${p.district}），超出「🚶 步行街區」範圍，改用🛵機車即可排入`,
         });
         continue;
       }
@@ -770,14 +813,7 @@ export async function POST(req: NextRequest) {
         continue;
       }
 
-      const targetDayOfWeek: number =
-        typeof body.dayOfWeek === 'number' && Number.isFinite(body.dayOfWeek)
-          ? ((body.dayOfWeek % 7) + 7) % 7
-          : new Date().getDay();
-      const isPinnedPlace = Array.from(pinnedBySubCat.values()).some(
-        (pin) => pin.id === p.id
-      );
-      if (!isPinnedPlace && isPlaceClosedAllDay(p.opening_hours_json, targetDayOfWeek)) {
+      if (!isExplicitlyPinned && isPlaceClosedAllDay(p.opening_hours_json, targetDayOfWeek)) {
         excludedClosedPlaces.push({
           name: p.name,
           reason: `${WEEKDAY_LABELS[targetDayOfWeek]}公休，自動排除以免撲空`,
@@ -789,6 +825,26 @@ export async function POST(req: NextRequest) {
         ...p,
         distance_meters: dist,
       });
+    }
+
+    // Graceful city-wide fallback: if strict neighborhood radius found < 3 places in targetCity, expand across targetCity
+    if (spatialCandidates.length < 3 && targetCity) {
+      const existingIds = new Set(spatialCandidates.map((c) => c.id));
+      for (const p of allPlaces) {
+        if (existingIds.has(p.id) || p.city !== targetCity) continue;
+        if (excludedIdsInPrompt.has(p.id) || p.visit_status === 'visited_skip') continue;
+        if (p.business_status === 'CLOSED_PERMANENTLY' || p.business_status === 'CLOSED_TEMPORARILY') continue;
+        if (isPlaceClosedAllDay(p.opening_hours_json, targetDayOfWeek)) continue;
+        const dist = calculateDistanceMeters(
+          searchCenter.latitude,
+          searchCenter.longitude,
+          p.latitude,
+          p.longitude
+        );
+        if (dist <= 25000) {
+          spatialCandidates.push({ ...p, distance_meters: dist });
+        }
+      }
     }
 
     const dayOfWeek: number =

@@ -283,8 +283,8 @@ export function PlacesManagerView({
         </div>
 
         {/* 第二排：4 格緊湊狀態切換 ＋ 關鍵字即時搜尋 */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="grid grid-cols-4 gap-1.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+          <div className="grid grid-cols-4 gap-1 sm:gap-1.5 min-w-0">
             {(
               [
                 { key: 'ALL', label: '全部' },
@@ -304,7 +304,7 @@ export function PlacesManagerView({
                   key={st.key}
                   type="button"
                   onClick={() => setSelectedVisitStatus(st.key)}
-                  className={`rounded-xl px-1.5 sm:px-3 py-1.5 text-xs sm:text-sm font-extrabold transition-all cursor-pointer text-center whitespace-nowrap ${
+                  className={`min-w-0 truncate rounded-xl px-1 sm:px-3 py-1.5 text-xs sm:text-sm font-extrabold transition-all cursor-pointer text-center ${
                     selectedVisitStatus === st.key
                       ? 'bg-teal-700 text-white shadow-xs'
                       : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
@@ -316,15 +316,15 @@ export function PlacesManagerView({
             })}
           </div>
 
-          <div className="flex items-center gap-1.5 flex-1 sm:max-w-xs">
-            <div className="relative flex-1">
+          <div className="flex flex-wrap items-center gap-1.5 flex-1 sm:max-w-sm min-w-0">
+            <div className="relative flex-1 min-w-[140px]">
               <Search className="h-4 w-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="搜尋店名、區域或備註..."
-                className="w-full rounded-xl border border-stone-300 bg-stone-50 pl-9 pr-8 py-1.5 text-sm font-medium text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
+                className="w-full min-w-0 rounded-xl border border-stone-300 bg-stone-50 pl-9 pr-8 py-1.5 text-sm font-medium text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
               />
               {searchQuery && (
                 <button
@@ -347,7 +347,7 @@ export function PlacesManagerView({
                   setSearchQuery('');
                 }}
                 title="重設所有篩選"
-                className="rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap shrink-0"
+                className="rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100 cursor-pointer shrink-0"
               >
                 重設
               </button>
@@ -359,7 +359,7 @@ export function PlacesManagerView({
               disabled={isAuditingPlaces || placesInSelectedCity.length === 0}
               onClick={() => verifyAllPlacesCategories(selectedCity)}
               title="免消耗 Google API 額度，立即重新確認全部地點的分類（正餐／在地小吃／點心／伴手禮／酒吧／展館／古蹟／步道／市集）並同步雲端"
-              className="inline-flex items-center gap-1 rounded-xl border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-extrabold text-teal-900 hover:bg-teal-100 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              className="inline-flex items-center gap-1 rounded-xl border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-extrabold text-teal-900 hover:bg-teal-100 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
             >
               {isAuditingPlaces ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-teal-700" />

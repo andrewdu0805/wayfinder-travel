@@ -529,43 +529,45 @@ export function EatNowWidget({
   return (
     <section className="rounded-3xl border-2 border-teal-400/70 bg-gradient-to-br from-teal-50/70 via-white to-amber-50/50 p-4 sm:p-5 shadow-sm space-y-3.5">
       {/* Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
         <button
           type="button"
           onClick={() => setIsOpen((v) => !v)}
-          className="flex items-center gap-2.5 text-left cursor-pointer group"
+          className="flex items-center gap-2.5 text-left cursor-pointer group min-w-0"
         >
-          <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-xs shrink-0 group-hover:bg-teal-700 transition-colors">
-            <Utensils className="h-5 w-5" />
+          <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-xs shrink-0 group-hover:bg-teal-700 transition-colors">
+            <Utensils className="h-4 w-4 sm:h-5 sm:w-5" />
           </span>
-          <div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-stone-900 leading-snug flex flex-wrap items-center gap-2">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-xl font-extrabold text-stone-900 leading-snug flex flex-wrap items-center gap-1.5">
               <span>🍽️ 現在想吃什麼？</span>
               <span className="text-xs font-bold rounded-full bg-teal-100 text-teal-800 px-2 py-0.5">
                 {city}
                 {district !== 'ALL' ? `・${district}` : '全區'}
               </span>
             </h2>
-            <p className="text-xs sm:text-sm font-bold text-stone-500">
-              與「地點清單」飲食分類同步：{categorySummaryText || '餐廳與飲食'}
+            <p className="text-xs sm:text-sm font-bold text-stone-500 truncate">
+              依所在行政區快速挑收藏美食
             </p>
           </div>
         </button>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto min-w-0">
           <button
             id="btn-eat-now-locate"
             type="button"
             disabled={isLocating}
             onClick={handleLocateMe}
-            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-600 px-3.5 py-2 text-xs sm:text-sm font-extrabold text-white hover:bg-teal-700 disabled:opacity-50 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+            className="flex-1 min-w-0 sm:flex-initial inline-flex items-center justify-center gap-1 rounded-xl bg-teal-600 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-extrabold text-white hover:bg-teal-700 disabled:opacity-50 transition-colors cursor-pointer shadow-xs"
           >
             {isLocating ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
             ) : (
-              <LocateFixed className="h-4 w-4" />
+              <LocateFixed className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span>{isLocating ? '定位中...' : '定位目前行政區'}</span>
+            <span className="truncate">
+              {isLocating ? '定位中...' : '定位目前行政區'}
+            </span>
           </button>
 
           {onOpenSettingsModal && (
@@ -573,9 +575,9 @@ export function EatNowWidget({
               type="button"
               onClick={onOpenSettingsModal}
               title="新增或管理飲食分類（與地點清單共用）"
-              className="inline-flex items-center gap-1 rounded-xl border-2 border-stone-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="shrink-0 inline-flex items-center gap-1 rounded-xl border-2 border-stone-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
             >
-              <Settings className="h-4 w-4 text-stone-500" />
+              <Settings className="h-3.5 w-3.5 text-stone-500 shrink-0" />
               <span className="hidden sm:inline">飲食分類</span>
             </button>
           )}
@@ -583,15 +585,15 @@ export function EatNowWidget({
           <button
             type="button"
             onClick={() => setIsOpen((v) => !v)}
-            className="rounded-xl border-2 border-stone-300 bg-white px-3 py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer whitespace-nowrap"
+            className="shrink-0 rounded-xl border-2 border-stone-300 bg-white px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
           >
-            {isOpen ? '收合 ▲' : '展開挑選 ▼'}
+            {isOpen ? '收合 ▲' : '展開 ▼'}
           </button>
         </div>
       </div>
 
       {/* Unified Dining Category Pills (1:1 with 地點清單 categoryConfigs!) */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
         {cravingOptions.map((opt) => {
           const isSelected = effectiveCraving === opt.id && isOpen;
           return (
@@ -603,13 +605,13 @@ export function EatNowWidget({
                 setPickedId(null);
                 setIsOpen(true);
               }}
-              className={`rounded-2xl border-2 px-2.5 py-2 text-center transition-all cursor-pointer ${
+              className={`min-w-0 overflow-hidden rounded-2xl border-2 px-1.5 sm:px-2.5 py-2 text-center transition-all cursor-pointer ${
                 isSelected
                   ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
                   : 'border-stone-200 bg-white text-stone-800 hover:border-amber-400 hover:bg-amber-50/40'
               }`}
             >
-              <div className="text-lg leading-none mb-1">{opt.emoji}</div>
+              <div className="text-base sm:text-lg leading-none mb-1">{opt.emoji}</div>
               <div className="text-xs sm:text-sm font-black leading-tight truncate">
                 {opt.label}
               </div>

@@ -374,7 +374,7 @@ export function PlaceCard({ place }: PlaceCardProps) {
         </div>
 
         {/* 第四排：三大造訪狀態大按鈕 */}
-        <div className="grid grid-cols-3 gap-2 rounded-xl bg-stone-100 p-1.5 mt-1">
+        <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-stone-100 p-1.5 mt-1 min-w-0">
           {(
             [
               {
@@ -406,7 +406,7 @@ export function PlaceCard({ place }: PlaceCardProps) {
                 onClick={() =>
                   updatePlaceInline(place.id, { visit_status: item.key })
                 }
-                className={`rounded-lg py-2.5 text-base font-extrabold transition-all cursor-pointer ${
+                className={`min-w-0 truncate rounded-lg px-1 py-2 text-xs sm:text-base font-extrabold transition-all cursor-pointer ${
                   isActive
                     ? item.activeClass
                     : 'text-stone-600 hover:text-stone-900 hover:bg-white/70'

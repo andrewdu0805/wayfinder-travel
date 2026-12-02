@@ -1,5 +1,10 @@
 import { PRESET_DESTINATIONS } from '@/lib/default-data';
-import { IntentStepBlock, ItineraryPlan, TravelMode } from '@/types/place';
+import {
+  IntentStepBlock,
+  ItineraryPlan,
+  SavedPlace,
+  TravelMode,
+} from '@/types/place';
 
 export type AnchorType = 'hotel' | 'hsr' | 'train' | 'center';
 
@@ -44,6 +49,7 @@ export interface TripDay {
 
 export interface TripState {
   destId: string;
+  city?: string;
   numDays: number;
   startDate: string; // "YYYY-MM-DD"
   hotel: TripAnchor;
@@ -262,31 +268,92 @@ export const CITY_HOTELS: Record<string, TripAnchor[]> = {
   ],
 };
 
-export function getDest(destId: string) {
+export const ALL_CITY_CENTERS: Record<
+  string,
+  { latitude: number; longitude: number }
+> = {
+  台北市: { latitude: 25.0478, longitude: 121.517 },
+  新北市: { latitude: 25.0124, longitude: 121.4657 },
+  基隆市: { latitude: 25.1316, longitude: 121.7446 },
+  桃園市: { latitude: 24.9892, longitude: 121.3135 },
+  新竹市: { latitude: 24.8016, longitude: 120.9716 },
+  新竹縣: { latitude: 24.8387, longitude: 121.0177 },
+  苗栗縣: { latitude: 24.5602, longitude: 120.8214 },
+  台中市: { latitude: 24.1477, longitude: 120.6736 },
+  彰化縣: { latitude: 24.0818, longitude: 120.5387 },
+  南投縣: { latitude: 23.961, longitude: 120.9719 },
+  雲林縣: { latitude: 23.7092, longitude: 120.5433 },
+  嘉義市: { latitude: 23.4801, longitude: 120.4491 },
+  嘉義縣: { latitude: 23.4589, longitude: 120.2929 },
+  台南市: { latitude: 22.9918, longitude: 120.2008 },
+  高雄市: { latitude: 22.6258, longitude: 120.2833 },
+  屏東縣: { latitude: 22.6713, longitude: 120.4879 },
+  宜蘭縣: { latitude: 24.8278, longitude: 121.7726 },
+  花蓮縣: { latitude: 23.977, longitude: 121.6044 },
+  台東縣: { latitude: 22.7583, longitude: 121.1444 },
+  澎湖縣: { latitude: 23.5655, longitude: 119.5664 },
+  金門縣: { latitude: 24.4321, longitude: 118.3186 },
+  東京都: { latitude: 35.7148, longitude: 139.7967 },
+  京都府: { latitude: 35.0037, longitude: 135.768 },
+  大阪府: { latitude: 34.6687, longitude: 135.5013 },
+  北海道: { latitude: 43.0618, longitude: 141.3545 },
+  福岡縣: { latitude: 33.5902, longitude: 130.4017 },
+  沖繩縣: { latitude: 26.2124, longitude: 127.6809 },
+};
+
+export function getDest(destId: string, cityOverride?: string) {
+  if (cityOverride) {
+    const byCity = PRESET_DESTINATIONS.find((d) => d.city === cityOverride);
+    if (byCity && (!destId || byCity.city !== PRESET_DESTINATIONS.find((x) => x.id === destId)?.city)) {
+      return {
+        ...byCity,
+        shortLabel: cityOverride,
+        label: cityOverride,
+      };
+    }
+    if (!byCity) {
+      const coords = ALL_CITY_CENTERS[cityOverride] || {
+        latitude: 25.0478,
+        longitude: 121.517,
+      };
+      return {
+        id: `city-${cityOverride}`,
+        label: cityOverride,
+        shortLabel: cityOverride,
+        city: cityOverride,
+        district: '',
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+      };
+    }
+  }
   return (
     PRESET_DESTINATIONS.find((d) => d.id === destId) || PRESET_DESTINATIONS[0]
   );
 }
 
-export function cityCenterAnchor(destId: string): TripAnchor {
-  const dest = getDest(destId);
+export function cityCenterAnchor(destId: string, cityOverride?: string): TripAnchor {
+  const dest = getDest(destId, cityOverride);
+  const label = cityOverride || dest.city;
   return {
-    id: `center-${dest.id}`,
-    name: `📍 ${dest.shortLabel}（市區）`,
+    id: `center-${label}`,
+    name: `📍 ${label}市區`,
     anchor_type: 'center',
     latitude: dest.latitude,
     longitude: dest.longitude,
   };
 }
 
-export function stationsForDest(destId: string): TripAnchor[] {
-  return CITY_STATIONS[getDest(destId).city] || [];
+export function stationsForDest(destId: string, cityOverride?: string): TripAnchor[] {
+  const city = cityOverride || getDest(destId).city;
+  return CITY_STATIONS[city] || [];
 }
 
 export function hotelsForTrip(trip: TripState): TripAnchor[] {
+  const city = trip.city || getDest(trip.destId).city;
   const list = [
     trip.hotel,
-    ...(CITY_HOTELS[getDest(trip.destId).city] || []),
+    ...(CITY_HOTELS[city] || []),
     ...trip.customHotels,
   ];
   const seen = new Set<string>();
@@ -297,12 +364,13 @@ export function hotelsForTrip(trip: TripState): TripAnchor[] {
   });
 }
 
-export function defaultHotelForDest(destId: string): TripAnchor {
-  const dest = getDest(destId);
+export function defaultHotelForDest(destId: string, cityOverride?: string): TripAnchor {
+  const dest = getDest(destId, cityOverride);
+  const city = cityOverride || dest.city;
   return (
-    CITY_HOTELS[dest.city]?.[0] || {
-      id: `hotel-${dest.id}`,
-      name: `🏨 ${dest.shortLabel} 住宿`,
+    CITY_HOTELS[city]?.[0] || {
+      id: `hotel-${city}`,
+      name: `🏨 ${city}市區住宿`,
       anchor_type: 'hotel',
       latitude: dest.latitude,
       longitude: dest.longitude,
@@ -327,7 +395,7 @@ export function minsToTime(mins: number): string {
 }
 
 export function nightsLabel(numDays: number): string {
-  return numDays <= 1 ? '當天來回' : `${numDays} 天 ${numDays - 1} 夜`;
+  return numDays <= 1 ? '一日遊' : `${numDays} 天 ${numDays - 1} 夜`;
 }
 
 export const DAY_KIND_LABEL: Record<DayKind, string> = {
@@ -342,8 +410,8 @@ export const DAY_KIND_LABEL: Record<DayKind, string> = {
 // ---------------------------------------------------------------------------
 
 export function buildTripDays(trip: TripState): TripDay[] {
-  const center = cityCenterAnchor(trip.destId);
-  const stations = stationsForDest(trip.destId);
+  const center = cityCenterAnchor(trip.destId, trip.city);
+  const stations = stationsForDest(trip.destId, trip.city);
   const arrSt = stations.find((s) => s.id === trip.arrivalStationId) || null;
   const depSt = stations.find((s) => s.id === trip.departureStationId) || null;
   const n = Math.max(1, Math.min(7, trip.numDays));
@@ -538,6 +606,7 @@ const RELATIVE_DAY: Array<[RegExp, number]> = [
 
 export interface ParsedTripText {
   destId?: string;
+  city?: string;
   numDays?: number;
   startDate?: string;
   hotelName?: string;
@@ -560,8 +629,19 @@ const CN_WEEKDAY_MAP: Record<string, number> = {
   六: 6,
 };
 
-export function parseTripFromText(text: string): ParsedTripText {
-  const clean = (text || '').trim();
+function shortCleanPlaceName(name: string): string {
+  return (name || '')
+    .replace(/\([^)]*\)|（[^）]*）|【[^】]*】/g, '')
+    .trim();
+}
+
+export function parseTripFromText(
+  text: string,
+  savedPlaces?: SavedPlace[]
+): ParsedTripText {
+  const clean = (text || '')
+    .replace(/臺/g, '台')
+    .trim();
   const out: ParsedTripText = {};
   if (!clean) return out;
 
@@ -589,58 +669,46 @@ export function parseTripFromText(text: string): ParsedTripText {
     }
   }
 
-  // Destination: earliest-mentioned preset city/district
+  // Destination: 1) Check all cities in ALL_CITY_CENTERS & PRESET_DESTINATIONS
   let bestIdx = Infinity;
   for (const dest of PRESET_DESTINATIONS) {
-    const cityShort = dest.city.replace(/[市縣府]$/, '');
+    const cityShort = dest.city.replace(/[市縣府都]$/, '');
     const distShort = dest.district.replace(/[區鄉鎮]$/, '');
+    // Ignore "回台北" return phrase when finding destination
+    const strippedForDest = clean.replace(/回(?:台北|高雄|台南|台中|桃園|新竹|嘉義)/g, '回程');
     const re = new RegExp(`${dest.city}|${cityShort}|${dest.district}|${distShort}`);
-    const m = re.exec(clean);
+    const m = re.exec(strippedForDest);
     if (m && m.index < bestIdx) {
       bestIdx = m.index;
       out.destId = dest.id;
+      out.city = dest.city;
     }
   }
 
-  // Number of days
-  const NUM = '(\\d|[一二兩三四五六七])';
-  const dn = clean.match(new RegExp(`${NUM}\\s*天\\s*${NUM}\\s*夜`));
-  const nights = clean.match(new RegExp(`住(?:個)?\\s*${NUM}\\s*晚|${NUM}\\s*晚`));
-  const dayTrip = clean.match(new RegExp(`${NUM}\\s*日遊`));
-  const nthDay = Array.from(clean.matchAll(new RegExp(`第\\s*${NUM}\\s*天`, 'g')))
-    .map((m) => parseCnNumber(m[1]))
-    .filter((n) => !isNaN(n));
-  if (dn) {
-    out.numDays = parseCnNumber(dn[1]);
-  } else if (nights) {
-    const n = parseCnNumber(nights[1] || nights[2]);
-    if (!isNaN(n)) out.numDays = n + 1;
-  } else if (dayTrip) {
-    out.numDays = parseCnNumber(dayTrip[1]);
-  } else if (nthDay.length > 0) {
-    out.numDays = Math.max(...nthDay);
-  } else if (/過夜|住一晚/.test(clean)) {
-    out.numDays = 2;
-  } else {
-    const found = RELATIVE_DAY.map(([re, d]) => {
-      const m = re.exec(clean);
-      return m ? { idx: m.index, d } : null;
-    }).filter(Boolean) as Array<{ idx: number; d: number }>;
-    // 後天 also matches inside 大後天; de-duplicate by position
-    const unique = found.filter(
-      (f, i) => !found.some((g, j) => j !== i && g.idx <= f.idx && g.idx + 3 > f.idx && g.d > f.d)
-    );
-    if (unique.length >= 2) {
-      const ds = unique.map((u) => u.d);
-      out.numDays = Math.max(...ds) - Math.min(...ds) + 1;
-    } else if (/當天來回|一日遊/.test(clean)) {
-      out.numDays = 1;
+  for (const cityKey of Object.keys(ALL_CITY_CENTERS)) {
+    const shortKey = cityKey.replace(/[市縣府都]$/, '');
+    if (shortKey.length < 2) continue;
+    const strippedForDest = clean.replace(/回(?:台北|高雄|台南|台中|桃園|新竹|嘉義)/g, '回程');
+    const m = new RegExp(`${cityKey}|${shortKey}`).exec(strippedForDest);
+    if (m && m.index < bestIdx) {
+      bestIdx = m.index;
+      out.city = cityKey;
+      const preset = PRESET_DESTINATIONS.find((d) => d.city === cityKey);
+      if (preset) out.destId = preset.id;
     }
   }
-  if (out.numDays !== undefined && (isNaN(out.numDays) || out.numDays < 1)) {
-    delete out.numDays;
-  } else if (out.numDays) {
-    out.numDays = Math.min(7, out.numDays);
+
+  // Destination fallback: 2) If user named a saved place (e.g. "中午要在美觀園吃飯") without naming a city, use that place's city!
+  if (!out.city && Array.isArray(savedPlaces) && savedPlaces.length > 0) {
+    for (const p of savedPlaces) {
+      const sn = shortCleanPlaceName(p.name).replace(/臺/g, '台');
+      if (sn.length >= 2 && clean.includes(sn) && p.city) {
+        out.city = p.city;
+        const preset = PRESET_DESTINATIONS.find((d) => d.city === p.city);
+        if (preset) out.destId = preset.id;
+        break;
+      }
+    }
   }
 
   // Hotel
@@ -649,8 +717,53 @@ export function parseTripFromText(text: string): ParsedTripText {
   );
   if (hotelMatch) out.hotelName = hotelMatch[1];
 
+  // Number of days
+  const NUM = '(\\d|[一二兩三四五六七])';
+  const dn = clean.match(new RegExp(`${NUM}\\s*天\\s*${NUM}\\s*夜`));
+  const nights = clean.match(new RegExp(`住(?:個)?\\s*${NUM}\\s*晚|${NUM}\\s*晚`));
+  const multiDays = clean.match(new RegExp(`${NUM}\\s*(?:日遊|日行程|天行程|天旅遊)`));
+  const nthDay = Array.from(clean.matchAll(new RegExp(`第\\s*${NUM}\\s*天`, 'g')))
+    .map((m) => parseCnNumber(m[1]))
+    .filter((n) => !isNaN(n));
+
+  if (dn) {
+    out.numDays = parseCnNumber(dn[1]);
+  } else if (nights) {
+    const n = parseCnNumber(nights[1] || nights[2]);
+    if (!isNaN(n)) out.numDays = n + 1;
+  } else if (multiDays) {
+    out.numDays = parseCnNumber(multiDays[1]);
+  } else if (nthDay.length > 0) {
+    out.numDays = Math.max(...nthDay);
+  } else if (/過夜|住一晚/.test(clean) || out.hotelName) {
+    out.numDays = 2;
+  } else if (/當天來回|一日|一天|單日|半日|下午茶行程/.test(clean)) {
+    out.numDays = 1;
+  } else {
+    const found = RELATIVE_DAY.map(([re, d]) => {
+      const m = re.exec(clean);
+      return m ? { idx: m.index, d } : null;
+    }).filter(Boolean) as Array<{ idx: number; d: number }>;
+    const unique = found.filter(
+      (f, i) => !found.some((g, j) => j !== i && g.idx <= f.idx && g.idx + 3 > f.idx && g.d > f.d)
+    );
+    if (unique.length >= 2) {
+      const ds = unique.map((u) => u.d);
+      out.numDays = Math.max(...ds) - Math.min(...ds) + 1;
+    } else {
+      // Casual single-sentence request with no overnight keywords -> default cleanly to 1 day!
+      out.numDays = 1;
+    }
+  }
+
+  if (out.numDays !== undefined && (isNaN(out.numDays) || out.numDays < 1)) {
+    delete out.numDays;
+  } else if (out.numDays) {
+    out.numDays = Math.min(7, out.numDays);
+  }
+
   // Stations: first mention = arrival, last mention = departure
-  const stationMentions = Array.from(clean.matchAll(/高鐵|火車|台鐵|臺鐵/g)).map((m) =>
+  const stationMentions = Array.from(clean.matchAll(/高鐵|火車|台鐵/g)).map((m) =>
     m[0] === '高鐵' ? ('hsr' as const) : ('train' as const)
   );
   if (stationMentions.length > 0) {
@@ -677,16 +790,31 @@ export function parseTripFromText(text: string): ParsedTripText {
 /** Merge parsed text into trip settings (does not touch generated plans) */
 export function applyParsedToTrip(trip: TripState, parsed: ParsedTripText): TripState {
   let next: TripState = { ...trip };
-  if (parsed.destId && parsed.destId !== trip.destId) {
+  const targetCity = parsed.city || (parsed.destId ? getDest(parsed.destId).city : undefined);
+  const currentCity = trip.city || getDest(trip.destId).city;
+
+  if (targetCity && targetCity !== currentCity) {
+    const matchedPreset =
+      (parsed.destId ? PRESET_DESTINATIONS.find((d) => d.id === parsed.destId) : null) ||
+      PRESET_DESTINATIONS.find((d) => d.city === targetCity) ||
+      PRESET_DESTINATIONS[0];
     next = {
       ...next,
-      destId: parsed.destId,
-      hotel: defaultHotelForDest(parsed.destId),
+      destId: matchedPreset.id,
+      city: targetCity,
+      hotel: defaultHotelForDest(matchedPreset.id, targetCity),
       customHotels: [],
       arrivalStationId: '',
       departureStationId: '',
     };
+  } else if (parsed.destId && parsed.destId !== trip.destId) {
+    next = {
+      ...next,
+      destId: parsed.destId,
+      city: getDest(parsed.destId).city,
+    };
   }
+
   if (parsed.numDays) next.numDays = parsed.numDays;
   if (parsed.startDate) next.startDate = parsed.startDate;
   if (parsed.travelMode) next.travelMode = parsed.travelMode;
@@ -694,7 +822,8 @@ export function applyParsedToTrip(trip: TripState, parsed: ParsedTripText): Trip
   if (parsed.departureTime) next.departureTime = parsed.departureTime;
   if (parsed.singleDayEnd) next.singleDayEnd = parsed.singleDayEnd;
 
-  const stations = stationsForDest(next.destId);
+  const activeCity = next.city || getDest(next.destId).city;
+  const stations = stationsForDest(next.destId, activeCity);
   const pickStation = (type?: 'hsr' | 'train') =>
     type
       ? (stations.find((s) => s.anchor_type === type) || stations[0])?.id || ''
@@ -705,7 +834,7 @@ export function applyParsedToTrip(trip: TripState, parsed: ParsedTripText): Trip
   if (dep !== undefined) next.departureStationId = dep;
 
   if (parsed.hotelName) {
-    const all = [...(CITY_HOTELS[getDest(next.destId).city] || []), ...next.customHotels];
+    const all = [...(CITY_HOTELS[activeCity] || []), ...next.customHotels];
     const short = parsed.hotelName.replace(/[\s（）()]/g, '');
     const known = all.find((h) => {
       const hn = h.name.replace(/^🏨\s*/, '').replace(/[\s（）()]/g, '');
@@ -714,7 +843,7 @@ export function applyParsedToTrip(trip: TripState, parsed: ParsedTripText): Trip
     if (known) {
       next.hotel = known;
     } else {
-      const dest = getDest(next.destId);
+      const dest = getDest(next.destId, activeCity);
       const custom: TripAnchor = {
         id: `custom-${short}`,
         name: `🏨 ${parsed.hotelName}`,
@@ -730,16 +859,21 @@ export function applyParsedToTrip(trip: TripState, parsed: ParsedTripText): Trip
   return next;
 }
 
-export const DEFAULT_TRIP_TEXT =
-  '明天 10:30 坐高鐵到台南，住台南大飯店兩晚，第三天下午 4 點半搭高鐵回台北，交通工具是機車';
+export const DEFAULT_TRIP_TEXT = '';
 
-export function createBaseTrip(destId?: string, travelMode?: TravelMode): TripState {
+export function createBaseTrip(
+  destId?: string,
+  travelMode?: TravelMode,
+  city?: string
+): TripState {
   const id = destId || PRESET_DESTINATIONS[0].id;
+  const resolvedCity = city || getDest(id).city;
   return {
     destId: id,
+    city: resolvedCity,
     numDays: 1,
     startDate: typeof window !== 'undefined' ? getLocalDateStr(1) : '',
-    hotel: defaultHotelForDest(id),
+    hotel: defaultHotelForDest(id, resolvedCity),
     customHotels: [],
     arrivalStationId: '',
     departureStationId: '',
@@ -758,16 +892,18 @@ export function createBaseTrip(destId?: string, travelMode?: TravelMode): TripSt
 export function tripFromText(
   text: string,
   fallbackDestId?: string,
-  fallbackMode?: TravelMode
+  fallbackMode?: TravelMode,
+  savedPlaces?: SavedPlace[]
 ): TripState {
   const t = applyParsedToTrip(
     createBaseTrip(fallbackDestId, fallbackMode),
-    parseTripFromText(text)
+    parseTripFromText(text, savedPlaces)
   );
   return { ...t, days: buildTripDays(t) };
 }
 
 export function createDefaultTrip(): TripState {
-  return tripFromText(DEFAULT_TRIP_TEXT);
+  const base = createBaseTrip();
+  return { ...base, days: buildTripDays(base) };
 }
 

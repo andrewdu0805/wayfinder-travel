@@ -94,23 +94,21 @@ export function AppShell({ initialTab = 'places' }: AppShellProps) {
   }, [settings.geminiApiKey, settings.googleMapsApiKey, smartUpsertPlaces]);
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-stone-900 flex flex-col">
-      {/* Top Navigation Header — High space efficiency on mobile, Clean Large Font */}
-      <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/95 backdrop-blur-md shadow-xs">
-        <div className="mx-auto max-w-6xl px-3 sm:px-6 py-2 sm:py-3 space-y-2 sm:space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-              <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center rounded-xl sm:rounded-2xl bg-stone-900 text-amber-400 shadow-xs shrink-0">
-                <Compass className="h-5 w-5 sm:h-6 sm:w-6" />
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#FAF8F5] text-stone-900 flex flex-col">
+      {/* Top Navigation Header — Strictly fits 100vw on all mobile PWA font scales */}
+      <header className="sticky top-0 z-30 w-full max-w-full border-b border-stone-200 bg-white/95 backdrop-blur-md shadow-xs">
+        <div className="mx-auto max-w-6xl px-3 sm:px-6 py-2 sm:py-3 space-y-2">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl bg-stone-900 text-amber-400 shadow-xs shrink-0">
+                <Compass className="h-4 w-4 sm:h-5 sm:w-5" />
               </div>
-              <div className="min-w-0">
-                <h1 className="text-base sm:text-2xl font-black tracking-tight text-stone-900 leading-tight whitespace-nowrap truncate">
-                  Wayfinder 順路導航
-                </h1>
-              </div>
+              <h1 className="text-base sm:text-2xl font-black tracking-tight text-stone-900 leading-tight truncate min-w-0">
+                Wayfinder 順路導航
+              </h1>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 id="btn-header-cloud-sync"
                 type="button"
@@ -121,7 +119,7 @@ export function AppShell({ initialTab = 'places' }: AppShellProps) {
                     ? '立即執行手機 ↔ 電腦 Supabase 雙向同步'
                     : '前往設定 Supabase 雲端雙向同步'
                 }
-                className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 rounded-xl border px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
+                className={`shrink-0 inline-flex items-center gap-1 rounded-xl border px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
                   lastSyncError
                     ? 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100'
                     : isSupabaseConfigured
@@ -130,18 +128,14 @@ export function AppShell({ initialTab = 'places' }: AppShellProps) {
                 }`}
               >
                 {isSyncing ? (
-                  <RefreshCw className="h-4 w-4 animate-spin shrink-0" />
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
                 ) : isSupabaseConfigured ? (
-                  <RefreshCw className="h-4 w-4 shrink-0" />
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                 ) : (
-                  <Cloud className="h-4 w-4 shrink-0" />
+                  <Cloud className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span className="whitespace-nowrap">
-                  {isSyncing
-                    ? '同步中...'
-                    : isSupabaseConfigured
-                    ? '雙向同步'
-                    : '雲端同步'}
+                  {isSyncing ? '同步中' : '同步'}
                 </span>
               </button>
 
@@ -149,42 +143,42 @@ export function AppShell({ initialTab = 'places' }: AppShellProps) {
                 id="btn-header-settings"
                 type="button"
                 onClick={() => openSettings('categories')}
-                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 rounded-xl border border-stone-300 bg-stone-50 px-2.5 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-base font-extrabold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+                className="shrink-0 inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-stone-50 px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
               >
-                <Settings className="h-4 w-4 sm:h-5 sm:w-5 text-stone-600 shrink-0" />
-                <span className="whitespace-nowrap">分類設定</span>
+                <Settings className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-stone-600 shrink-0" />
+                <span className="whitespace-nowrap">設定</span>
               </button>
             </div>
           </div>
 
-          {/* 兩大獨立功能區塊切換（精簡高度、防折行、好按大字） */}
+          {/* 兩大獨立功能區塊切換（嚴格 50/50 不超出螢幕） */}
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-stone-100 p-1 border border-stone-200">
             <button
               id="nav-tab-places"
               type="button"
               onClick={() => setActiveTab('places')}
-              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 sm:py-2.5 px-2 text-sm sm:text-base font-black transition-all cursor-pointer whitespace-nowrap ${
+              className={`min-w-0 flex items-center justify-center gap-1 rounded-lg py-2 px-1.5 text-xs sm:text-base font-black transition-all cursor-pointer ${
                 activeTab === 'places'
                   ? 'bg-stone-900 text-white shadow-xs'
                   : 'text-stone-600 hover:text-stone-900 hover:bg-white/60'
               }`}
             >
-              <BookmarkCheck className="h-4 w-4 text-amber-400 shrink-0" />
-              <span>1. 地點清單 ({places.length})</span>
+              <BookmarkCheck className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-400 shrink-0" />
+              <span className="truncate">1. 地點清單 ({places.length})</span>
             </button>
 
             <button
               id="nav-tab-planner"
               type="button"
               onClick={() => setActiveTab('planner')}
-              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 sm:py-2.5 px-2 text-sm sm:text-base font-black transition-all cursor-pointer whitespace-nowrap ${
+              className={`min-w-0 flex items-center justify-center gap-1 rounded-lg py-2 px-1.5 text-xs sm:text-base font-black transition-all cursor-pointer ${
                 activeTab === 'planner'
                   ? 'bg-amber-600 text-white shadow-xs'
                   : 'text-stone-600 hover:text-stone-900 hover:bg-white/60'
               }`}
             >
-              <Sparkles className="h-4 w-4 shrink-0" />
-              <span>2. 順路排程</span>
+              <Sparkles className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+              <span className="truncate">2. 順路排程</span>
             </button>
           </div>
         </div>
@@ -238,7 +232,7 @@ export function AppShell({ initialTab = 'places' }: AppShellProps) {
       )}
 
       {/* Main Content Container */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 sm:px-6 py-5">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-3 sm:px-6 py-4 sm:py-5 overflow-x-hidden">
         {activeTab === 'places' ? (
           <PlacesManagerView
             onOpenSettingsModal={() => openSettings('categories')}
