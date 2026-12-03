@@ -21,6 +21,7 @@ import {
 } from '@/lib/default-data';
 import {
   ALL_TAIWAN_CITY_DISTRICTS,
+  calculateDistanceMeters,
   cleanStoreName,
   diagnosePlaceCategory,
   extractCoordsFromGoogleMapsUrl,
@@ -1163,9 +1164,11 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
   const updatePlaceInline = useCallback(
     (id: string, patch: Partial<SavedPlace>) => {
       const nowIso = new Date().toISOString();
+      let deletedQueueDirty = false;
       setPlaces((prev) => {
         const next = prev.map((p) => {
           if (p.id !== id) return p;
+          const oldCanonicalKey = toCanonicalGooglePlaceId(p);
           // If sub_category changed and estimated_stay_mins wasn't explicitly patched, update default stay mins
           let nextStay = patch.estimated_stay_mins ?? p.estimated_stay_mins;
           if (
@@ -1186,17 +1189,31 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
               ? p.last_visited_at || nowIso.slice(0, 10)
               : p.last_visited_at;
 
-          return {
+          const updatedPlace: SavedPlace = {
             ...p,
             ...patch,
             estimated_stay_mins: nextStay,
             last_visited_at: nextLastVisited,
             updated_at: nowIso,
           };
+
+          // CRITICAL: If google_place_id upgraded (e.g. CSV 0x... -> real ChIJ...),
+          // queue the old google_place_id for Supabase deletion so cloud doesn't keep BOTH rows!
+          const newCanonicalKey = toCanonicalGooglePlaceId(updatedPlace);
+          if (oldCanonicalKey && newCanonicalKey && oldCanonicalKey !== newCanonicalKey) {
+            deletedPlaceIdsRef.current.add(oldCanonicalKey);
+            deletedPlaceIdsRef.current.delete(newCanonicalKey);
+            deletedQueueDirty = true;
+          }
+
+          return updatedPlace;
         });
         placesRef.current = next;
         return next;
       });
+      if (deletedQueueDirty) {
+        persistDeletedQueues();
+      }
 
       setRecentUpserts((prev) =>
         prev.map((rec) =>
@@ -1214,7 +1231,7 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
       );
       scheduleAutoPush();
     },
-    [categoryConfigs, scheduleAutoPush]
+    [categoryConfigs, persistDeletedQueues, scheduleAutoPush]
   );
 
   const deletePlace = useCallback(
@@ -1684,6 +1701,120 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
           localStorage.setItem(STORAGE_KEYS.STREET_FOOD_MIGRATED, '1');
           localStorage.setItem(STORAGE_KEYS.ALL_CATEGORIES_VERIFIED, '1');
         } catch {}
+      }
+
+      // 3d. Automatic deduplication: merge duplicate rows (e.g. old 0x... row + upgraded ChIJ... row)
+      // and delete the redundant duplicate from Supabase so PC and phone stay 100% clean!
+      const normForDedup = (rawName: string) =>
+        (rawName || '')
+          .replace(/臺/g, '台')
+          .replace(/^台灣\s*/, '')
+          .replace(/\([^)]*\)|（[^）]*）|【[^】]*】/g, '')
+          .replace(/[\s・·\-_]/g, '')
+          .toLowerCase();
+
+      const scorePlaceRichness = (p: SavedPlace): number => {
+        let s = 0;
+        if (p.google_place_id?.startsWith('ChIJ') && !p.google_place_id.startsWith('ChIJ_')) s += 40;
+        if (p.opening_hours_json?.by_weekday && Object.keys(p.opening_hours_json.by_weekday).length >= 5) s += 25;
+        if (p.visit_status !== 'unvisited') s += 15;
+        if (/[路街段巷弄號大道]/.test(p.formatted_address || '')) s += 10;
+        if (typeof p.rating === 'number') s += 5;
+        s += Math.min(10, (p.name || '').length / 3);
+        return s;
+      };
+
+      const dedupEntries = Array.from(mergedPlacesMap.entries());
+      const dupKeysToDelete: string[] = [];
+      const droppedKeys = new Set<string>();
+
+      for (let i = 0; i < dedupEntries.length; i++) {
+        const [keyA, a] = dedupEntries[i];
+        if (droppedKeys.has(keyA)) continue;
+        const normA = normForDedup(a.name);
+        if (normA.length < 2) continue;
+
+        for (let j = i + 1; j < dedupEntries.length; j++) {
+          const [keyB, b] = dedupEntries[j];
+          if (droppedKeys.has(keyB)) continue;
+          if (a.city !== b.city) continue;
+
+          const normB = normForDedup(b.name);
+          if (normB.length < 2) continue;
+
+          const sameExactNorm = normA === normB;
+          const containedLongNorm =
+            Math.min(normA.length, normB.length) >= 5 &&
+            (normA.includes(normB) || normB.includes(normA));
+          const distM = calculateDistanceMeters(
+            a.latitude,
+            a.longitude,
+            b.latitude,
+            b.longitude
+          );
+          const sameExactUrl =
+            Boolean(a.google_maps_url) &&
+            a.google_maps_url === b.google_maps_url &&
+            !a.google_maps_url.includes('/maps/search/');
+
+          const isDup =
+            sameExactUrl ||
+            (sameExactNorm && distM <= 300) ||
+            (containedLongNorm && distM <= 150);
+
+          if (!isDup) continue;
+
+          const scoreA = scorePlaceRichness(a);
+          const scoreB = scorePlaceRichness(b);
+          const keepA =
+            scoreA !== scoreB
+              ? scoreA > scoreB
+              : parseTimestampMs(a.updated_at) >= parseTimestampMs(b.updated_at);
+          const winnerKey = keepA ? keyA : keyB;
+          const loserKey = keepA ? keyB : keyA;
+          const winner = keepA ? a : b;
+          const loser = keepA ? b : a;
+
+          // Preserve fuller name (e.g. keep "臺灣菸酒股份有限公司..." over stripped "菸酒股份有限公司...")
+          const mergedWinner: SavedPlace = {
+            ...winner,
+            name:
+              loser.name.replace(/臺/g, '台').startsWith('台灣') &&
+              loser.name.replace(/^[台臺]灣\s*/, '') === winner.name
+                ? loser.name
+                : winner.name,
+            visit_status:
+              winner.visit_status !== 'unvisited'
+                ? winner.visit_status
+                : loser.visit_status,
+            opening_hours_json:
+              winner.opening_hours_json?.by_weekday
+                ? winner.opening_hours_json
+                : loser.opening_hours_json || winner.opening_hours_json,
+            updated_at: new Date().toISOString(),
+          };
+
+          mergedPlacesMap.set(winnerKey, mergedWinner);
+          placesToPushMap.set(winnerKey, mergedWinner);
+          mergedPlacesMap.delete(loserKey);
+          placesToPushMap.delete(loserKey);
+          droppedKeys.add(loserKey);
+          if (remoteByKey.has(loserKey)) {
+            dupKeysToDelete.push(loserKey);
+          }
+
+          if (!keepA) break; // keyA was dropped, move to next i
+        }
+      }
+
+      if (dupKeysToDelete.length > 0) {
+        for (let i = 0; i < dupKeysToDelete.length; i += 50) {
+          const chunk = dupKeysToDelete.slice(i, i + 50);
+          await supabase
+            .from('saved_places')
+            .delete()
+            .in('google_place_id', chunk);
+        }
       }
 
       // Step 4: Batch upsert new/updated places to Supabase

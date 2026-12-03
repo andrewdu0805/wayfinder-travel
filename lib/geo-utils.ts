@@ -1508,7 +1508,6 @@ export function separateNameAndAddress(input: string): {
 
   cleanName = cleanName
     .replace(/\b\d{3,5}\b/g, '')
-    .replace(/^(?:台灣|臺灣)\s*/, '')
     .replace(/^[在於\s]*Google\s*地圖上查看[「『【\s:]*/i, '')
     .replace(/[「『【」』】:：]/g, '')
     .replace(/[0-9.]+\s*★[^\s]*/g, '')
@@ -1517,6 +1516,11 @@ export function separateNameAndAddress(input: string): {
     .replace(/·|-/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  // Only strip a leftover leading "台灣/臺灣" when an address was actually stripped from the string
+  if (foundAddress && /^(?:台灣|臺灣)\s+/.test(cleanName)) {
+    cleanName = cleanName.replace(/^(?:台灣|臺灣)\s+/, '').trim();
+  }
 
   cleanName = cleanStoreName(cleanName);
 
