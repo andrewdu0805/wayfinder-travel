@@ -57,10 +57,20 @@ import {
   TravelMode,
   VisitStatus,
 } from '@/types/place';
+import {
+  SingleRecommendResult,
+  detectSingleRecommendQuery,
+  findSingleRecommendations,
+  formatSingleRecommendHours,
+} from '@/lib/single-recommend';
 import { RouteVisualizerMap } from './RouteVisualizerMap';
 import { EatNowWidget } from './EatNowWidget';
 
 const QUICK_DIALOG_PRESETS = [
+  {
+    badge: '☕ 單間推薦：推薦一間在嘉義的咖啡廳給我',
+    text: '推薦一間在嘉義的咖啡廳給我',
+  },
   {
     badge: '🚶 單日慢遊：中西區步行順路行程',
     text: '明天想去台南中西區玩一日行程，用步行的安排近一點的店',
@@ -190,6 +200,10 @@ export function ItineraryPlannerView({
   const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
   const [customHotelInput, setCustomHotelInput] = useState('');
   const [isLookingUpHotel, setIsLookingUpHotel] = useState(false);
+  const [singlePick, setSinglePick] = useState<SingleRecommendResult | null>(
+    null
+  );
+  const [singlePickIndex, setSinglePickIndex] = useState(0);
 
   // Voice Recognition (Web Speech API) states
   const [isListening, setIsListening] = useState(false);
@@ -208,6 +222,11 @@ export function ItineraryPlannerView({
   const activePlanIndex = activeDay?.activePlanIndex || 0;
   const activePlan = plans[activePlanIndex] || null;
   const isMultiDay = trip.numDays > 1;
+
+  const liveSingleIntent = useMemo(
+    () => detectSingleRecommendQuery(intentText, categoryConfigs),
+    [intentText, categoryConfigs]
+  );
 
   // Build clean city list prioritized by the user's actual saved places!
   const cityOptions = useMemo(() => {
@@ -430,6 +449,24 @@ export function ItineraryPlannerView({
     async (baseTrip: TripState, text: string, skipped: string[]) => {
       setErrorMsg(null);
       setOpenSwapStopIndex(null);
+
+      // Single-place recommendation mode (e.g. "推薦一間在嘉義的咖啡廳給我") -> return 1 spot, NOT a whole itinerary!
+      const fallbackCity = baseTrip.city || getDest(baseTrip.destId).city;
+      const targetDow = getDayOfWeekFromDateStr(baseTrip.startDate);
+      const singleRes = findSingleRecommendations(
+        text,
+        places,
+        categoryConfigs,
+        fallbackCity,
+        targetDow
+      );
+      if (singleRes) {
+        setSinglePick(singleRes);
+        setSinglePickIndex(0);
+        return;
+      }
+
+      setSinglePick(null);
       let t = baseTrip;
       // Re-parse any natural language text right before generating so city/days/times always match what the user wrote!
       if (text.trim()) {
@@ -466,7 +503,14 @@ export function ItineraryPlannerView({
       }
       setGeneratingDay(null);
     },
-    [fetchDayPlans, geocodeHotel, patchDay, places, showAdvancedOptions]
+    [
+      categoryConfigs,
+      fetchDayPlans,
+      geocodeHotel,
+      patchDay,
+      places,
+      showAdvancedOptions,
+    ]
   );
 
   /** Re-plan just one day, avoiding places already used on the other days */
@@ -1199,21 +1243,23 @@ export function ItineraryPlannerView({
           </div>
         )}
 
-        {/* 選填一句話願望框（不填也能直接排！） */}
+        {/* 選填一句話願望框（支援「排整天行程」或「單間推薦」！） */}
         <textarea
           id="planner-large-dialog"
           rows={2}
           value={intentText}
           onChange={(e) => handleIntentTextChange(e.target.value)}
-          placeholder="選填：想指定吃哪間或去哪區？（例如：中午要在美觀園吃飯、想吃在地小吃）不填也能直接按下方排程！"
+          placeholder="選填：想排行程（例：中午要在美觀園吃飯），或直接問單間推薦（例：推薦一間在嘉義的咖啡廳給我）！"
           className={`w-full min-w-0 rounded-2xl border-2 p-3 text-sm sm:text-base font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none leading-snug transition-colors ${
             isListening
               ? 'border-rose-500 bg-rose-50/40'
+              : liveSingleIntent
+              ? 'border-teal-500 bg-teal-50/30 focus:border-teal-600 focus:bg-white'
               : 'border-stone-200 bg-stone-50/70 focus:border-amber-600 focus:bg-white'
           }`}
         />
 
-        {/* 一鍵主按鈕 */}
+        {/* 一鍵主按鈕（自動切換「單間推薦」或「順路排程」） */}
         <button
           id="btn-generate-itinerary"
           type="button"
@@ -1222,13 +1268,25 @@ export function ItineraryPlannerView({
             setSessionSkippedIds([]);
             generateAllDays(trip, intentText, []);
           }}
-          className="w-full min-w-0 inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-600 px-4 py-3 text-base sm:text-lg font-black text-white shadow-sm hover:bg-amber-700 disabled:opacity-50 transition-all cursor-pointer"
+          className={`w-full min-w-0 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-base sm:text-lg font-black text-white shadow-sm disabled:opacity-50 transition-all cursor-pointer ${
+            liveSingleIntent
+              ? 'bg-teal-600 hover:bg-teal-700'
+              : 'bg-amber-600 hover:bg-amber-700'
+          }`}
         >
           {isGenerating ? (
             <>
               <Loader2 className="h-5 w-5 animate-spin shrink-0" />
               <span className="truncate">
                 正在安排第 {(generatingDay ?? 0) + 1} 天順路行程...
+              </span>
+            </>
+          ) : liveSingleIntent ? (
+            <>
+              <Sparkles className="h-5 w-5 shrink-0" />
+              <span className="truncate">
+                ✨ 推薦 1 間「{liveSingleIntent.cityQuery || activeCity}・
+                {liveSingleIntent.keywordLabel}」
               </span>
             </>
           ) : (
@@ -1425,8 +1483,174 @@ export function ItineraryPlannerView({
         </div>
       )}
 
+      {/* ==================== ✨ 單間精選推薦結果（不排整天行程） ==================== */}
+      {singlePick && (() => {
+        const total = singlePick.candidates.length;
+        const picked =
+          total > 0 ? singlePick.candidates[singlePickIndex % total] : null;
+        const gmapsMoreUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+          `${singlePick.cityLabel} ${singlePick.intent.keywordLabel}`
+        )}`;
+        const pickedDow = getDayOfWeekFromDateStr(trip.startDate);
+        const hoursInfo = picked
+          ? formatSingleRecommendHours(picked, pickedDow)
+          : null;
+        const pickedCatLabel = picked
+          ? categoryConfigs.find((c) => c.sub_category === picked.sub_category)
+              ?.sub_label || picked.sub_category
+          : '';
+        const navUrl = picked
+          ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+              `${picked.name} ${picked.formatted_address || picked.city}`
+            )}`
+          : '';
+
+        return (
+          <section className="rounded-3xl border-2 border-teal-500 bg-white p-4 sm:p-5 shadow-sm space-y-3.5 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1 rounded-full bg-teal-600 px-3 py-1 text-xs sm:text-sm font-black text-white">
+                  ✨ 單間推薦
+                </span>
+                <span className="text-xs sm:text-sm font-extrabold text-teal-900">
+                  {singlePick.cityLabel}・{singlePick.intent.keywordLabel}
+                </span>
+                {total > 0 && (
+                  <span className="rounded-full bg-teal-50 border border-teal-200 px-2 py-0.5 text-xs font-bold text-teal-800">
+                    第 {(singlePickIndex % total) + 1} / {total} 間
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSinglePick(null)}
+                className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-extrabold text-stone-600 hover:bg-stone-100 cursor-pointer shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>關閉</span>
+              </button>
+            </div>
+
+            {picked ? (
+              <div className="rounded-2xl border-2 border-amber-300/80 bg-gradient-to-br from-amber-50/40 via-white to-teal-50/40 p-4 space-y-3 min-w-0">
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-bold text-stone-700">
+                        📍 {picked.city}
+                        {picked.district ? `・${picked.district}` : ''}
+                      </span>
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-900">
+                        🏷️ {pickedCatLabel}
+                      </span>
+                      {singlePick.usedFallbackCategory && (
+                        <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-800">
+                          同類型推薦
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-xl sm:text-2xl font-black text-stone-900 leading-snug break-words">
+                      {picked.name}
+                    </h3>
+                  </div>
+
+                  {typeof picked.rating === 'number' && (
+                    <span className="shrink-0 rounded-xl bg-amber-50 border border-amber-200 px-2.5 py-1 text-sm font-black text-amber-800">
+                      ★ {picked.rating.toFixed(1)}
+                    </span>
+                  )}
+                </div>
+
+                {hoursInfo && (
+                  <p
+                    className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold ${
+                      hoursInfo.isClosed ? 'text-rose-600' : 'text-stone-600'
+                    }`}
+                  >
+                    <Clock className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      {hoursInfo.isClosed
+                        ? `🚫 ${hoursInfo.text}`
+                        : hoursInfo.text}
+                    </span>
+                  </p>
+                )}
+
+                {picked.formatted_address && (
+                  <p className="text-xs sm:text-sm font-medium text-stone-500 break-words">
+                    📮 {picked.formatted_address}
+                  </p>
+                )}
+
+                {picked.user_notes && (
+                  <p className="rounded-xl bg-white/90 border border-stone-200 px-3 py-2 text-xs sm:text-sm font-bold text-stone-700 leading-relaxed break-words">
+                    {picked.user_notes}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a
+                    href={navUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2.5 text-sm font-extrabold text-white hover:bg-teal-800 transition-colors"
+                  >
+                    <Navigation className="h-4 w-4 shrink-0" />
+                    <span>導航去這裡</span>
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                  </a>
+
+                  {total > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setSinglePickIndex((idx) => (idx + 1) % total)}
+                      className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2.5 text-sm font-extrabold text-white hover:bg-amber-700 transition-colors cursor-pointer"
+                    >
+                      <Repeat className="h-4 w-4 shrink-0" />
+                      <span>換一間推薦</span>
+                    </button>
+                  )}
+
+                  <a
+                    href={gmapsMoreUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-50 transition-colors"
+                  >
+                    <span>在 Google Maps 找更多</span>
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed border-stone-300 bg-stone-50/80 p-5 text-center space-y-3">
+                <p className="text-sm sm:text-base font-extrabold text-stone-700">
+                  您的收藏清單中，在「{singlePick.cityLabel}」目前還沒有「
+                  {singlePick.intent.keywordLabel}」店家
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <a
+                    href={gmapsMoreUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-extrabold text-white hover:bg-teal-800 transition-colors"
+                  >
+                    <span>
+                      🗺️ 直接到 Google Maps 找「{singlePick.cityLabel}{' '}
+                      {singlePick.intent.keywordLabel}」
+                    </span>
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                  </a>
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* ==================== 多日頁籤（僅多天行程時顯示） ==================== */}
-      {trip.days.length > 1 && (
+      {!singlePick && trip.days.length > 1 && (
         <div className="sticky top-[96px] sm:top-28 z-20 -mx-1 px-1 py-1 bg-[#FAF8F5]/95 backdrop-blur-sm max-w-full">
           <div className="flex gap-2 overflow-x-auto pb-1 max-w-full">
             {trip.days.map((d) => {
@@ -1472,13 +1696,13 @@ export function ItineraryPlannerView({
         </div>
       )}
 
-      {activeDay?.error && generatingDay !== activeDay.dayIndex && (
+      {!singlePick && activeDay?.error && generatingDay !== activeDay.dayIndex && (
         <div className="rounded-2xl border-2 border-amber-200 bg-amber-50 p-3.5 text-sm sm:text-base font-bold text-amber-900 break-words">
           ⚠️ {activeDay.error}
         </div>
       )}
 
-      {sessionSkippedIds.length > 0 && activeDay && (
+      {!singlePick && sessionSkippedIds.length > 0 && activeDay && (
         <button
           type="button"
           onClick={() => {
@@ -1493,7 +1717,7 @@ export function ItineraryPlannerView({
       )}
 
       {/* ==================== 排程結果：互動地圖 ＋ 順路時間軸 ==================== */}
-      {activePlan && activeDay && (
+      {!singlePick && activePlan && activeDay && (
         <section className="space-y-4 min-w-0">
           <div className="rounded-2xl border border-stone-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3 min-w-0">
             {/* 路線切換 ＋ 重排 ＋ 開啟 Google Maps 導航 */}
