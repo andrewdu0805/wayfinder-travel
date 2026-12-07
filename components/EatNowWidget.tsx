@@ -362,10 +362,25 @@ export function EatNowWidget({
           )
         : pool;
     const targetPool = openPool.length > 0 ? openPool : pool;
+    const nonRepeatPool =
+      targetPool.length > 1 && pickedId
+        ? targetPool.filter((p) => p.id !== pickedId)
+        : targetPool;
     const randomPlace =
-      targetPool[Math.floor(Math.random() * targetPool.length)];
+      nonRepeatPool[Math.floor(Math.random() * nonRepeatPool.length)];
     setPickedId(randomPlace.id);
   };
+
+  const pickedInExact = pickedId
+    ? exactMatches.find((p) => p.id === pickedId) || null
+    : null;
+  const pickedInNearby =
+    !pickedInExact && pickedId
+      ? nearbyMatches.find((p) => p.id === pickedId) || null
+      : null;
+  const pickedPlace = pickedInExact || pickedInNearby;
+  const pickedPoolCount =
+    exactMatches.length > 0 ? exactMatches.length : nearbyMatches.length;
 
   const renderPlaceRow = (p: SavedPlace, isNearby = false) => {
     const distM = userCoords
@@ -670,88 +685,123 @@ export function EatNowWidget({
       {/* Expanded Results Panel */}
       {isOpen && (
         <div className="space-y-3 pt-2 border-t border-teal-200/70">
-          {/* Quick Google Maps fallback link */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-extrabold text-teal-900">
-              {exactMatches.length > 0
-                ? `✨ ${city}${district !== 'ALL' ? `・${district}` : ''} 找到 ${exactMatches.length} 間「${activeCravingObj.label}」收藏店家：`
-                : `📍 ${city}${district !== 'ALL' ? `・${district}` : ''}・「${activeCravingObj.label}」`}
-            </p>
-            <a
-              href={gmapsDirectSearchUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 transition-colors"
-            >
-              <span>在 Google Maps 找更多</span>
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          </div>
+          {pickedPlace ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs sm:text-sm font-black text-amber-900">
+                  🎲 幫您抽出 1 間「{city}
+                  {district !== 'ALL' ? `・${district}` : ''}・
+                  {activeCravingObj.label}」：
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {pickedPoolCount > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleRandomPick}
+                      className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-white hover:bg-amber-600 transition-colors cursor-pointer"
+                    >
+                      <Dices className="h-3.5 w-3.5" />
+                      <span>換一間抽</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPickedId(null)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
+                  >
+                    <span>看全部（{pickedPoolCount} 間）</span>
+                  </button>
+                </div>
+              </div>
 
-          {/* Exact District Matches */}
-          {exactMatches.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {exactMatches.map((p) => renderPlaceRow(p, false))}
+              {renderPlaceRow(pickedPlace, Boolean(pickedInNearby))}
             </div>
           ) : (
-            <div className="rounded-2xl border border-dashed border-stone-300 bg-white/80 p-4 text-center space-y-2">
-              <p className="text-sm font-extrabold text-stone-700">
-                你的收藏清單中，在「{city}
-                {district !== 'ALL' ? `・${district}` : ''}」目前還沒有分類為「
-                {activeCravingObj.label}」的店家
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {district !== 'ALL' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (manualCity === null) setManualCity(city);
-                      setManualDistrict('ALL');
-                    }}
-                    className="rounded-xl bg-teal-600 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-teal-700 cursor-pointer"
-                  >
-                    看整個「{city}」的{activeCravingObj.label}
-                  </button>
-                )}
-                {effectiveCraving !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setCraving('all')}
-                    className="rounded-xl border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
-                  >
-                    改看全部美食分類
-                  </button>
-                )}
+            <>
+              {/* Quick Google Maps fallback link */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-extrabold text-teal-900">
+                  {exactMatches.length > 0
+                    ? `✨ ${city}${district !== 'ALL' ? `・${district}` : ''} 找到 ${exactMatches.length} 間「${activeCravingObj.label}」收藏店家：`
+                    : `📍 ${city}${district !== 'ALL' ? `・${district}` : ''}・「${activeCravingObj.label}」`}
+                </p>
                 <a
                   href={gmapsDirectSearchUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+                  className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 transition-colors"
                 >
-                  <span>
-                    🗺️ 直接搜 Google Maps「
-                    {district !== 'ALL' ? district : city}{' '}
-                    {activeCravingObj.id === 'all'
-                      ? '美食'
-                      : activeCravingObj.label}
-                    」
-                  </span>
+                  <span>在 Google Maps 找更多</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
-            </div>
-          )}
 
-          {/* Nearby District Suggestions when exact district has < 3 results */}
-          {nearbyMatches.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-stone-200/70">
-              <p className="text-xs font-extrabold text-stone-600">
-                🧭 鄰近行政區同分類推薦（{city}其他區）：
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {nearbyMatches.map((p) => renderPlaceRow(p, true))}
-              </div>
-            </div>
+              {/* Exact District Matches */}
+              {exactMatches.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {exactMatches.map((p) => renderPlaceRow(p, false))}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-stone-300 bg-white/80 p-4 text-center space-y-2">
+                  <p className="text-sm font-extrabold text-stone-700">
+                    你的收藏清單中，在「{city}
+                    {district !== 'ALL' ? `・${district}` : ''}」目前還沒有分類為「
+                    {activeCravingObj.label}」的店家
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {district !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (manualCity === null) setManualCity(city);
+                          setManualDistrict('ALL');
+                        }}
+                        className="rounded-xl bg-teal-600 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-teal-700 cursor-pointer"
+                      >
+                        看整個「{city}」的{activeCravingObj.label}
+                      </button>
+                    )}
+                    {effectiveCraving !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setCraving('all')}
+                        className="rounded-xl border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                      >
+                        改看全部美食分類
+                      </button>
+                    )}
+                    <a
+                      href={gmapsDirectSearchUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+                    >
+                      <span>
+                        🗺️ 直接搜 Google Maps「
+                        {district !== 'ALL' ? district : city}{' '}
+                        {activeCravingObj.id === 'all'
+                          ? '美食'
+                          : activeCravingObj.label}
+                        」
+                      </span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {/* Nearby District Suggestions when exact district has < 3 results */}
+              {nearbyMatches.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-stone-200/70">
+                  <p className="text-xs font-extrabold text-stone-600">
+                    🧭 鄰近行政區同分類推薦（{city}其他區）：
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {nearbyMatches.map((p) => renderPlaceRow(p, true))}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
