@@ -1,24 +1,29 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  ArrowLeft,
   Check,
   Copy,
   Download,
+  FolderInput,
   KeyRound,
   Layers,
   Plus,
   QrCode,
   RefreshCw,
   RotateCcw,
+  Search,
   Smartphone,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { usePlaces } from '@/context/PlacesContext';
 import { CategoryConfig, SavedPlace } from '@/types/place';
+import { findMatchingPlacesForCategory } from '@/lib/custom-category-matcher';
 
 interface CategoryAndSettingsModalProps {
   isOpen: boolean;
@@ -49,6 +54,7 @@ export function CategoryAndSettingsModal({
     addCategoryConfig,
     updateCategoryConfig,
     deleteCategoryConfig,
+    batchAssignPlacesToCategory,
     updateSettings,
     importSettingsCode,
     importPlacesFromJson,
@@ -78,7 +84,153 @@ export function CategoryAndSettingsModal({
   const [importCodeInput, setImportCodeInput] = useState('');
   const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Batch-assign places into a subcategory state
+  const [assignTargetCatId, setAssignTargetCatId] = useState<string | null>(
+    null
+  );
+  const [assignExtraKeywords, setAssignExtraKeywords] = useState('');
+  const [assignSearch, setAssignSearch] = useState('');
+  const [assignCityFilter, setAssignCityFilter] = useState('ALL');
+  const [assignSelectedIds, setAssignSelectedIds] = useState<Set<string>>(
+    () => new Set()
+  );
+
+  const placeCountBySub = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of places) {
+      map.set(p.sub_category, (map.get(p.sub_category) || 0) + 1);
+    }
+    return map;
+  }, [places]);
+
+  const catLabelBySub = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categoryConfigs) {
+      map.set(c.sub_category, c.sub_label);
+    }
+    return map;
+  }, [categoryConfigs]);
+
+  const availableCities = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of places) {
+      if (p.city) set.add(p.city);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+  }, [places]);
+
+  const assignTargetCfg = useMemo(
+    () =>
+      assignTargetCatId
+        ? categoryConfigs.find((c) => c.id === assignTargetCatId) || null
+        : null,
+    [assignTargetCatId, categoryConfigs]
+  );
+
+  const assignMatchResult = useMemo(() => {
+    if (!assignTargetCfg) return { keywords: [] as string[], candidates: [] };
+    return findMatchingPlacesForCategory(
+      places,
+      assignTargetCfg,
+      assignExtraKeywords
+    );
+  }, [places, assignTargetCfg, assignExtraKeywords]);
+
+  const assignMatchedIdSet = useMemo(
+    () => new Set(assignMatchResult.candidates.map((c) => c.place.id)),
+    [assignMatchResult]
+  );
+
+  const filteredAutoCandidates = useMemo(() => {
+    const q = assignSearch.trim().toLowerCase();
+    return assignMatchResult.candidates.filter((c) => {
+      if (assignCityFilter !== 'ALL' && c.place.city !== assignCityFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        c.place.name.toLowerCase().includes(q) ||
+        (c.place.formatted_address || '').toLowerCase().includes(q) ||
+        (c.place.user_notes || '').toLowerCase().includes(q) ||
+        (c.place.district || '').toLowerCase().includes(q)
+      );
+    });
+  }, [assignMatchResult, assignSearch, assignCityFilter]);
+
+  const filteredOtherPlaces = useMemo(() => {
+    if (!assignTargetCfg) return [];
+    const q = assignSearch.trim().toLowerCase();
+    return places
+      .filter((p) => {
+        if (assignMatchedIdSet.has(p.id)) return false;
+        if (assignCityFilter !== 'ALL' && p.city !== assignCityFilter) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          (p.formatted_address || '').toLowerCase().includes(q) ||
+          (p.user_notes || '').toLowerCase().includes(q) ||
+          (p.district || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+  }, [places, assignTargetCfg, assignMatchedIdSet, assignSearch, assignCityFilter]);
+
   if (!isOpen) return null;
+
+  const openAssignPanelForCategory = (cfg: CategoryConfig) => {
+    const initialMatch = findMatchingPlacesForCategory(places, cfg, '');
+    const initialIds = new Set<string>(
+      initialMatch.candidates
+        .filter((c) => !c.alreadyInCategory)
+        .map((c) => c.place.id)
+    );
+    setAssignTargetCatId(cfg.id);
+    setAssignExtraKeywords('');
+    setAssignSearch('');
+    setAssignCityFilter('ALL');
+    setAssignSelectedIds(initialIds);
+  };
+
+  const toggleAssignPlace = (placeId: string) => {
+    setAssignSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(placeId)) {
+        next.delete(placeId);
+      } else {
+        next.add(placeId);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllAutoMatches = () => {
+    setAssignSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const c of filteredAutoCandidates) {
+        if (!c.alreadyInCategory) {
+          next.add(c.place.id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleApplyBatchAssign = () => {
+    if (!assignTargetCfg || assignSelectedIds.size === 0) return;
+    const updatedCount = batchAssignPlacesToCategory(
+      Array.from(assignSelectedIds),
+      assignTargetCfg.id
+    );
+    setStreetFoodFeedback(
+      updatedCount > 0
+        ? `✅ 已成功將 ${updatedCount} 筆地點歸入「${assignTargetCfg.sub_label}」，並自動同步至雲端！`
+        : `ℹ️ 所選地點皆已屬於「${assignTargetCfg.sub_label}」。`
+    );
+    setAssignTargetCatId(null);
+    setAssignSelectedIds(new Set());
+  };
 
   const handleAddSubCategory = (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,7 +241,7 @@ export function CategoryAndSettingsModal({
     const generatedCode =
       newSubCode.trim() || `custom_${Date.now().toString(36).slice(-4)}`;
 
-    addCategoryConfig({
+    const created = addCategoryConfig({
       primary_category: primaryObj.key,
       primary_label: primaryObj.label,
       sub_category: generatedCode,
@@ -101,6 +253,9 @@ export function CategoryAndSettingsModal({
     setNewSubCode('');
     setNewSubLabel('');
     setNewStayMins(60);
+
+    // Immediately open the smart auto-assign panel for the newly created subcategory
+    openAssignPanelForCategory(created);
   };
 
   const handleExportJsonBackup = () => {
@@ -265,183 +420,461 @@ export function CategoryAndSettingsModal({
         {/* Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
           {activeTab === 'categories' ? (
-            <>
-              <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 text-sm sm:text-base text-stone-800 leading-relaxed space-y-3">
-                <div>
-                  <p className="font-black text-amber-950 text-base sm:text-lg mb-1">
-                    💡 免改資料庫的彈性分類系統
-                  </p>
-                  <p className="text-stone-700">
-                    您可以自由新增任何子分類（例如：「宵夜／酒吧」、「神社寺廟」、「不限時咖啡」）或調整預設停留分鐘數，「地點清單」與「現在想吃什麼」會立即同步！
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-200/80">
-                  <span className="text-xs sm:text-sm font-bold text-amber-900">
-                    ✨ 免消耗 Google API 額度，一鍵全面檢查並修正所有地點分類（正餐、在地小吃、點心、伴手禮、酒吧、展館、古蹟、步道、市集）：
-                  </span>
+            assignTargetCfg ? (
+              <div className="space-y-4">
+                {/* Header */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-stone-200">
                   <button
                     type="button"
-                    onClick={() => {
-                      const res = verifyAllPlacesCategories('ALL');
-                      setStreetFoodFeedback(
-                        res.fixedCount > 0
-                          ? `✅ 已檢查 ${res.totalChecked} 筆地點，自動修正 ${res.fixedCount} 筆分類並同步雲端：${res.fixedDetails.slice(0, 8).join('；')}${res.fixedDetails.length > 8 ? '...' : ''}`
-                          : `✅ 已檢查全部 ${res.totalChecked} 筆地點，目前所有分類皆正確無誤！`
+                    onClick={() => setAssignTargetCatId(null)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border-2 border-stone-200 bg-white px-3 py-1.5 text-xs sm:text-sm font-black text-stone-700 hover:bg-stone-100 cursor-pointer"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    返回分類列表
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-extrabold text-amber-900">
+                      {assignTargetCfg.primary_label}
+                    </span>
+                    <span className="text-base sm:text-lg font-black text-stone-900">
+                      歸類地點至「{assignTargetCfg.sub_label}」
+                    </span>
+                  </div>
+                </div>
+
+                {/* Smart Auto-Match Info & Extra Keywords */}
+                <div className="rounded-2xl border-2 border-teal-200 bg-teal-50/70 p-3.5 sm:p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-sm sm:text-base font-black text-teal-950">
+                      <Sparkles className="h-4 w-4 text-teal-600 shrink-0" />
+                      <span>
+                        已自動比對到{' '}
+                        {
+                          assignMatchResult.candidates.filter(
+                            (c) => !c.alreadyInCategory
+                          ).length
+                        }{' '}
+                        筆可歸入地點
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleSelectAllAutoMatches}
+                        className="rounded-xl bg-teal-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-teal-700 cursor-pointer"
+                      >
+                        ✨ 全選自動符合
+                      </button>
+                      {assignSelectedIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setAssignSelectedIds(new Set())}
+                          className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                        >
+                          清除勾選
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {assignMatchResult.keywords.length > 0 && (
+                    <p className="text-xs font-semibold text-teal-800 leading-relaxed">
+                      自動比對詞：
+                      {assignMatchResult.keywords.slice(0, 12).join('、')}
+                      {assignMatchResult.keywords.length > 12 ? '…' : ''}
+                    </p>
+                  )}
+
+                  <div>
+                    <input
+                      type="text"
+                      value={assignExtraKeywords}
+                      onChange={(e) => setAssignExtraKeywords(e.target.value)}
+                      placeholder="補充比對關鍵字（逗號分隔，例：手沖, 拿鐵, 焙茶, 秘氏）..."
+                      className="w-full rounded-xl border-2 border-teal-200 bg-white px-3 py-2 text-xs sm:text-sm font-bold text-stone-800 focus:border-teal-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Search & City Filter for manual selection */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="relative sm:col-span-2">
+                    <Search className="h-4 w-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={assignSearch}
+                      onChange={(e) => setAssignSearch(e.target.value)}
+                      placeholder="搜尋地點名稱、地址或筆記手動勾選..."
+                      className="w-full rounded-xl border-2 border-stone-200 bg-white pl-9 pr-3 py-2 text-xs sm:text-sm font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
+                    />
+                  </div>
+                  <select
+                    value={assignCityFilter}
+                    onChange={(e) => setAssignCityFilter(e.target.value)}
+                    className="w-full rounded-xl border-2 border-stone-200 bg-white px-3 py-2 text-xs sm:text-sm font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
+                  >
+                    <option value="ALL">全部縣市（{places.length}）</option>
+                    {availableCities.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Auto-Matched Candidates */}
+                <div className="space-y-2">
+                  <h5 className="text-xs sm:text-sm font-black text-teal-900">
+                    ✨ 自動符合條件（{filteredAutoCandidates.length} 筆）
+                  </h5>
+                  {filteredAutoCandidates.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-stone-300 bg-stone-50 p-3 text-xs sm:text-sm font-semibold text-stone-500">
+                      目前沒有自動符合的地點，您可以在上方補充關鍵字，或在下方清單直接手動勾選！
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                      {filteredAutoCandidates.map((cand) => {
+                        const checked = assignSelectedIds.has(cand.place.id);
+                        const currentLabel =
+                          catLabelBySub.get(cand.place.sub_category) ||
+                          cand.place.sub_category;
+                        return (
+                          <label
+                            key={cand.place.id}
+                            className={`flex items-start gap-2.5 rounded-xl border-2 p-2.5 transition-colors cursor-pointer ${
+                              cand.alreadyInCategory
+                                ? 'border-stone-200 bg-stone-50 opacity-70 cursor-default'
+                                : checked
+                                  ? 'border-teal-500 bg-teal-50/60'
+                                  : 'border-stone-200 bg-white hover:border-teal-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={cand.alreadyInCategory}
+                              checked={cand.alreadyInCategory || checked}
+                              onChange={() => toggleAssignPlace(cand.place.id)}
+                              className="mt-1 h-4 w-4 accent-teal-600 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-black text-stone-900 truncate">
+                                  {cand.place.name}
+                                </span>
+                                <span className="rounded-md bg-teal-100 px-1.5 py-0.5 text-[11px] font-extrabold text-teal-800">
+                                  符合「{cand.matchedKeyword}」
+                                </span>
+                                {cand.alreadyInCategory ? (
+                                  <span className="rounded-md bg-stone-200 px-1.5 py-0.5 text-[11px] font-bold text-stone-600">
+                                    已在此分類
+                                  </span>
+                                ) : (
+                                  <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900">
+                                    原：{currentLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-stone-500 truncate mt-0.5">
+                                {cand.place.city}
+                                {cand.place.district
+                                  ? `・${cand.place.district}`
+                                  : ''}
+                                {cand.place.rating
+                                  ? `・⭐ ${cand.place.rating}`
+                                  : ''}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Other Places (Manual Pick) */}
+                <div className="space-y-2">
+                  <h5 className="text-xs sm:text-sm font-black text-stone-700">
+                    📍 其他地點（可手動勾選加入，共 {filteredOtherPlaces.length}{' '}
+                    筆）
+                  </h5>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {filteredOtherPlaces.slice(0, 60).map((place) => {
+                      const alreadyIn =
+                        place.sub_category === assignTargetCfg.sub_category &&
+                        place.primary_category ===
+                          assignTargetCfg.primary_category;
+                      const checked = assignSelectedIds.has(place.id);
+                      const currentLabel =
+                        catLabelBySub.get(place.sub_category) ||
+                        place.sub_category;
+                      return (
+                        <label
+                          key={place.id}
+                          className={`flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors cursor-pointer ${
+                            alreadyIn
+                              ? 'border-stone-200 bg-stone-50 opacity-70 cursor-default'
+                              : checked
+                                ? 'border-amber-500 bg-amber-50/60'
+                                : 'border-stone-200 bg-white hover:border-stone-300'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={alreadyIn}
+                            checked={alreadyIn || checked}
+                            onChange={() => toggleAssignPlace(place.id)}
+                            className="mt-1 h-4 w-4 accent-amber-600 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-extrabold text-stone-900 truncate">
+                                {place.name}
+                              </span>
+                              <span className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[11px] font-bold text-stone-600">
+                                {alreadyIn ? '已在此分類' : currentLabel}
+                              </span>
+                            </div>
+                            <p className="text-xs text-stone-500 truncate mt-0.5">
+                              {place.city}
+                              {place.district ? `・${place.district}` : ''}
+                              {place.rating ? `・⭐ ${place.rating}` : ''}
+                            </p>
+                          </div>
+                        </label>
                       );
-                    }}
-                    className="rounded-xl bg-teal-600 px-3.5 py-2 text-xs sm:text-sm font-extrabold text-white hover:bg-teal-700 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    ✨ 全面確認所有地點分類
-                  </button>
+                    })}
+                    {filteredOtherPlaces.length > 60 && (
+                      <p className="text-center text-xs font-bold text-stone-500 py-1">
+                        僅顯示前 60 筆，請用上方搜尋框或縣市篩選縮小範圍
+                      </p>
+                    )}
+                  </div>
                 </div>
-                {streetFoodFeedback && (
-                  <p className="text-xs sm:text-sm font-extrabold text-teal-800">
-                    {streetFoodFeedback}
-                  </p>
-                )}
-              </div>
 
-              {/* Add New Category Form */}
-              <form
-                onSubmit={handleAddSubCategory}
-                className="rounded-2xl border-2 border-stone-200 bg-stone-50 p-4 sm:p-5 space-y-4"
-              >
-                <h4 className="text-base sm:text-lg font-black text-stone-900">
-                  ➕ 新增自訂子分類
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 sm:gap-4">
-                  <div>
-                    <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
-                      歸屬主分類
-                    </label>
-                    <select
-                      value={newPrimary}
-                      onChange={(e) => setNewPrimary(e.target.value)}
-                      className="w-full rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
+                {/* Sticky Apply Footer */}
+                <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-stone-200 bg-white/95 p-3 shadow-md backdrop-blur-xs">
+                  <span className="text-xs sm:text-sm font-black text-stone-700">
+                    已勾選{' '}
+                    <span className="text-teal-700">
+                      {assignSelectedIds.size}
+                    </span>{' '}
+                    筆地點
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAssignTargetCatId(null)}
+                      className="rounded-xl border-2 border-stone-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-extrabold text-stone-600 hover:bg-stone-100 cursor-pointer"
                     >
-                      {PRIMARY_CATEGORY_OPTIONS.map((opt) => (
-                        <option key={opt.key} value={opt.key}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      稍後再說
+                    </button>
+                    <button
+                      type="button"
+                      disabled={assignSelectedIds.size === 0}
+                      onClick={handleApplyBatchAssign}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs sm:text-sm font-black text-white hover:bg-teal-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-xs"
+                    >
+                      <Check className="h-4 w-4" />
+                      歸入「{assignTargetCfg.sub_label}」（
+                      {assignSelectedIds.size}）
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 text-sm sm:text-base text-stone-800 leading-relaxed space-y-3">
+                  <div>
+                    <p className="font-black text-amber-950 text-base sm:text-lg mb-1">
+                      💡 免改資料庫的彈性分類系統
+                    </p>
+                    <p className="text-stone-700">
+                      您可以自由新增任何子分類（例如：「咖啡廳」、「深夜居酒屋」、「神社寺廟」），並直接用「歸類地點」把符合的口袋名單一鍵歸進來，「地點清單」、「現在想吃什麼」與「順路排程」都會立即同步！
+                    </p>
                   </div>
 
-                  <div>
-                    <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
-                      顯示名稱（如：深夜居酒屋）
-                    </label>
-                    <input
-                      type="text"
-                      value={newSubLabel}
-                      onChange={(e) => setNewSubLabel(e.target.value)}
-                      placeholder="自訂標籤名稱"
-                      className="w-full rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
-                      required
-                    />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-200/80">
+                    <span className="text-xs sm:text-sm font-bold text-amber-900">
+                      ✨ 免消耗 Google API 額度，一鍵全面檢查並修正所有地點分類（含您的自訂子分類）：
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = verifyAllPlacesCategories('ALL');
+                        setStreetFoodFeedback(
+                          res.fixedCount > 0
+                            ? `✅ 已檢查 ${res.totalChecked} 筆地點，自動修正 ${res.fixedCount} 筆分類並同步雲端：${res.fixedDetails.slice(0, 8).join('；')}${res.fixedDetails.length > 8 ? '...' : ''}`
+                            : `✅ 已檢查全部 ${res.totalChecked} 筆地點，目前所有分類皆正確無誤！`
+                        );
+                      }}
+                      className="rounded-xl bg-teal-600 px-3.5 py-2 text-xs sm:text-sm font-extrabold text-white hover:bg-teal-700 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      ✨ 全面確認所有地點分類
+                    </button>
                   </div>
+                  {streetFoodFeedback && (
+                    <p className="text-xs sm:text-sm font-extrabold text-teal-800">
+                      {streetFoodFeedback}
+                    </p>
+                  )}
+                </div>
 
-                  <div>
-                    <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
-                      英文代碼（選填）
-                    </label>
-                    <input
-                      type="text"
-                      value={newSubCode}
-                      onChange={(e) => setNewSubCode(e.target.value)}
-                      placeholder="例：izakaya"
-                      className="w-full rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
-                    />
-                  </div>
+                {/* Add New Category Form */}
+                <form
+                  onSubmit={handleAddSubCategory}
+                  className="rounded-2xl border-2 border-stone-200 bg-stone-50 p-4 sm:p-5 space-y-4"
+                >
+                  <h4 className="text-base sm:text-lg font-black text-stone-900">
+                    ➕ 新增自訂子分類
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 sm:gap-4">
+                    <div>
+                      <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
+                        歸屬主分類
+                      </label>
+                      <select
+                        value={newPrimary}
+                        onChange={(e) => setNewPrimary(e.target.value)}
+                        className="w-full rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
+                      >
+                        {PRIMARY_CATEGORY_OPTIONS.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                  <div>
-                    <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
-                      預設停留時間
-                    </label>
-                    <div className="flex items-center gap-2">
+                    <div>
+                      <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
+                        顯示名稱（如：咖啡廳、居酒屋）
+                      </label>
                       <input
-                        type="number"
-                        min={10}
-                        max={480}
-                        step={5}
-                        value={newStayMins}
-                        onChange={(e) => setNewStayMins(Number(e.target.value))}
-                        className="w-24 rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-black text-stone-800 focus:border-amber-600 focus:outline-none text-center"
+                        type="text"
+                        value={newSubLabel}
+                        onChange={(e) => setNewSubLabel(e.target.value)}
+                        placeholder="自訂標籤名稱"
+                        className="w-full rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
+                        required
                       />
-                      <span className="text-sm font-bold text-stone-600">
-                        分鐘
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="submit"
-                    className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-5 py-2.5 text-sm sm:text-base font-black text-white hover:bg-amber-700 transition-colors cursor-pointer shadow-xs"
-                  >
-                    <Plus className="h-5 w-5" />
-                    儲存並啟用子分類
-                  </button>
-                </div>
-              </form>
-
-              {/* Existing Categories List */}
-              <div className="space-y-3">
-                <h4 className="text-base sm:text-lg font-black text-stone-900">
-                  📋 目前所有分類與停留設定（{categoryConfigs.length} 項）
-                </h4>
-                {categoryConfigs.map((cfg) => (
-                  <div
-                    key={cfg.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-stone-200 bg-white p-3.5 sm:p-4 hover:border-amber-300 transition-colors shadow-2xs"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="rounded-lg bg-stone-100 px-2 py-1 text-xs font-bold text-stone-600">
-                        {cfg.primary_label}
-                      </span>
-                      <span className="text-base sm:text-lg font-black text-stone-900">
-                        {cfg.sub_label}
-                      </span>
-                      <code className="text-xs text-stone-400">
-                        ({cfg.sub_category})
-                      </code>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <label className="flex items-center gap-2 text-stone-700 text-sm sm:text-base font-extrabold">
-                        預設停留：
+                    <div>
+                      <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
+                        英文代碼（選填）
+                      </label>
+                      <input
+                        type="text"
+                        value={newSubCode}
+                        onChange={(e) => setNewSubCode(e.target.value)}
+                        placeholder="例：cafe"
+                        className="w-full rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-bold text-stone-800 focus:border-amber-600 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm sm:text-base font-extrabold text-stone-700 mb-1.5">
+                        預設停留時間
+                      </label>
+                      <div className="flex items-center gap-2">
                         <input
                           type="number"
                           min={10}
                           max={480}
                           step={5}
-                          value={cfg.default_stay_mins}
-                          onChange={(e) =>
-                            updateCategoryConfig(cfg.id, {
-                              default_stay_mins: Number(e.target.value) || 60,
-                            })
-                          }
-                          className="w-20 rounded-xl border-2 border-stone-300 px-2.5 py-1.5 text-center font-black text-base sm:text-lg text-stone-900 focus:border-amber-600 focus:outline-none"
+                          value={newStayMins}
+                          onChange={(e) => setNewStayMins(Number(e.target.value))}
+                          className="w-24 rounded-xl border-2 border-stone-300 bg-white px-3.5 py-2.5 text-sm sm:text-base font-black text-stone-800 focus:border-amber-600 focus:outline-none text-center"
                         />
-                        分鐘
-                      </label>
-                      {categoryConfigs.length > 3 && (
-                        <button
-                          type="button"
-                          onClick={() => deleteCategoryConfig(cfg.id)}
-                          className="text-stone-400 hover:text-red-600 p-2 hover:bg-red-50 rounded-xl cursor-pointer transition-colors"
-                          title="刪除此子分類"
-                        >
-                          <Trash2 className="h-5 w-5" />
-                        </button>
-                      )}
+                        <span className="text-sm font-bold text-stone-600">
+                          分鐘
+                        </span>
+                      </div>
                     </div>
                   </div>
-                ))}
-              </div>
-            </>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-5 py-2.5 text-sm sm:text-base font-black text-white hover:bg-amber-700 transition-colors cursor-pointer shadow-xs"
+                    >
+                      <Plus className="h-5 w-5" />
+                      儲存並開始歸類地點
+                    </button>
+                  </div>
+                </form>
+
+                {/* Existing Categories List */}
+                <div className="space-y-3">
+                  <h4 className="text-base sm:text-lg font-black text-stone-900">
+                    📋 目前所有分類與停留設定（{categoryConfigs.length} 項）
+                  </h4>
+                  {categoryConfigs.map((cfg) => {
+                    const count = placeCountBySub.get(cfg.sub_category) || 0;
+                    return (
+                      <div
+                        key={cfg.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-stone-200 bg-white p-3.5 sm:p-4 hover:border-amber-300 transition-colors shadow-2xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="rounded-lg bg-stone-100 px-2 py-1 text-xs font-bold text-stone-600">
+                            {cfg.primary_label}
+                          </span>
+                          <span className="text-base sm:text-lg font-black text-stone-900">
+                            {cfg.sub_label}
+                          </span>
+                          <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-xs font-extrabold text-amber-800">
+                            {count} 筆
+                          </span>
+                          <code className="text-xs text-stone-400">
+                            ({cfg.sub_category})
+                          </code>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                          <button
+                            type="button"
+                            onClick={() => openAssignPanelForCategory(cfg)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-teal-50 border-2 border-teal-300 px-3 py-1.5 text-xs sm:text-sm font-black text-teal-800 hover:bg-teal-100 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <FolderInput className="h-4 w-4" />
+                            歸類地點
+                          </button>
+                          <label className="flex items-center gap-1.5 text-stone-700 text-xs sm:text-sm font-extrabold">
+                            停留
+                            <input
+                              type="number"
+                              min={10}
+                              max={480}
+                              step={5}
+                              value={cfg.default_stay_mins}
+                              onChange={(e) =>
+                                updateCategoryConfig(cfg.id, {
+                                  default_stay_mins:
+                                    Number(e.target.value) || 60,
+                                })
+                              }
+                              className="w-16 sm:w-20 rounded-xl border-2 border-stone-300 px-2 py-1 text-center font-black text-sm sm:text-base text-stone-900 focus:border-amber-600 focus:outline-none"
+                            />
+                            分
+                          </label>
+                          {categoryConfigs.length > 3 && (
+                            <button
+                              type="button"
+                              onClick={() => deleteCategoryConfig(cfg.id)}
+                              className="text-stone-400 hover:text-red-600 p-2 hover:bg-red-50 rounded-xl cursor-pointer transition-colors"
+                              title="刪除此子分類"
+                            >
+                              <Trash2 className="h-5 w-5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )
           ) : (
             <div className="space-y-5">
               {/* Device Isolation & Cross-Device Sync Explanation Banner */}

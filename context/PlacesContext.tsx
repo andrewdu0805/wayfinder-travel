@@ -33,6 +33,7 @@ import {
 } from '@/lib/geo-utils';
 import { resolvePlaceDescription } from '@/lib/place-notes';
 import { normalizeOpeningHoursForStorage } from '@/lib/opening-hours';
+import { matchPlaceToCustomCategories } from '@/lib/custom-category-matcher';
 
 const STORAGE_KEYS = {
   PLACES: 'antigravity_travel_places_v1',
@@ -62,8 +63,39 @@ function verifyPlaceCategorySingle(
   deletedCatSubs: Set<string>,
   nowIso: string
 ): { updated: SavedPlace; oldLabel: string; newLabel: string } | null {
+  // Never overwrite a place that is already in a user-created custom subcategory
   if (!DEFAULT_CATEGORY_MAP.has(p.sub_category)) return null;
 
+  // 1. Check user-created custom subcategories first (strong name/tag match)
+  const customCats = activeCats.filter(
+    (c) => !DEFAULT_CATEGORY_MAP.has(c.sub_category) && !deletedCatSubs.has(c.sub_category)
+  );
+  if (customCats.length > 0) {
+    const customHit = matchPlaceToCustomCategories(p, customCats);
+    if (
+      customHit &&
+      (customHit.config.sub_category !== p.sub_category ||
+        customHit.config.primary_category !== p.primary_category)
+    ) {
+      const oldLabel =
+        activeCats.find((c) => c.sub_category === p.sub_category)?.sub_label ||
+        DEFAULT_CATEGORY_MAP.get(p.sub_category)?.sub_label ||
+        p.sub_category;
+      return {
+        updated: {
+          ...p,
+          primary_category: customHit.config.primary_category,
+          sub_category: customHit.config.sub_category,
+          estimated_stay_mins: customHit.config.default_stay_mins,
+          updated_at: nowIso,
+        },
+        oldLabel,
+        newLabel: customHit.config.sub_label,
+      };
+    }
+  }
+
+  // 2. Fall back to built-in 10-category diagnosis
   const diag = diagnosePlaceCategory(p.name, p.user_notes, p.custom_tags);
   if (!diag.isExplicitMatch) return null;
   if (deletedCatSubs.has(diag.sub_category)) return null;
@@ -311,9 +343,15 @@ interface PlacesContextValue {
   updatePlaceInline: (id: string, patch: Partial<SavedPlace>) => void;
   deletePlace: (id: string) => void;
   clearRecentUpserts: () => void;
-  addCategoryConfig: (config: Omit<CategoryConfig, 'id' | 'sort_order'>) => void;
+  addCategoryConfig: (
+    config: Omit<CategoryConfig, 'id' | 'sort_order'>
+  ) => CategoryConfig;
   updateCategoryConfig: (id: string, patch: Partial<CategoryConfig>) => void;
   deleteCategoryConfig: (id: string) => void;
+  batchAssignPlacesToCategory: (
+    placeIds: string[],
+    targetCategoryId: string
+  ) => number;
   updateSettings: (patch: Partial<AppSettings>) => void;
   importSettingsCode: (codeOrUrl: string) => boolean;
   refreshPlacesHours: (targetPlaces: SavedPlace[]) => Promise<number>;
@@ -1257,7 +1295,7 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const addCategoryConfig = useCallback(
-    (config: Omit<CategoryConfig, 'id' | 'sort_order'>) => {
+    (config: Omit<CategoryConfig, 'id' | 'sort_order'>): CategoryConfig => {
       const cleanSub = config.sub_category
         .trim()
         .toLowerCase()
@@ -1268,24 +1306,23 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
         deletedCategorySubsRef.current.delete(cleanSub);
         persistDeletedQueues();
       }
-      setCategoryConfigs((prev) => {
-        if (prev.some((c) => c.sub_category === cleanSub)) {
-          return prev;
-        }
-        const next = [
-          ...prev,
-          {
-            ...config,
-            sub_category: cleanSub,
-            id,
-            sort_order: prev.length * 10 + 10,
-            updated_at: nowIso,
-          },
-        ];
+      const existing = categoryConfigsRef.current.find(
+        (c) => c.sub_category === cleanSub
+      );
+      const created: CategoryConfig = existing || {
+        ...config,
+        sub_category: cleanSub,
+        id,
+        sort_order: categoryConfigsRef.current.length * 10 + 10,
+        updated_at: nowIso,
+      };
+      if (!existing) {
+        const next = [...categoryConfigsRef.current, created];
         categoryConfigsRef.current = next;
-        return next;
-      });
-      scheduleAutoPush();
+        setCategoryConfigs(next);
+        scheduleAutoPush();
+      }
+      return created;
     },
     [persistDeletedQueues, scheduleAutoPush]
   );
@@ -1320,6 +1357,46 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
       scheduleAutoPush();
     },
     [persistDeletedQueues, scheduleAutoPush]
+  );
+
+  const batchAssignPlacesToCategory = useCallback(
+    (placeIds: string[], targetCategoryId: string): number => {
+      if (placeIds.length === 0) return 0;
+      const targetCfg = categoryConfigsRef.current.find(
+        (c) => c.id === targetCategoryId || c.sub_category === targetCategoryId
+      );
+      if (!targetCfg) return 0;
+
+      const idSet = new Set(placeIds);
+      const nowIso = new Date().toISOString();
+      let updatedCount = 0;
+
+      const nextPlaces = placesRef.current.map((p) => {
+        if (!idSet.has(p.id)) return p;
+        if (
+          p.primary_category === targetCfg.primary_category &&
+          p.sub_category === targetCfg.sub_category
+        ) {
+          return p;
+        }
+        updatedCount += 1;
+        return {
+          ...p,
+          primary_category: targetCfg.primary_category,
+          sub_category: targetCfg.sub_category,
+          estimated_stay_mins: targetCfg.default_stay_mins,
+          updated_at: nowIso,
+        };
+      });
+
+      if (updatedCount > 0) {
+        placesRef.current = nextPlaces;
+        setPlaces(nextPlaces);
+        scheduleAutoPush();
+      }
+      return updatedCount;
+    },
+    [scheduleAutoPush]
   );
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
@@ -2455,6 +2532,7 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
       addCategoryConfig,
       updateCategoryConfig,
       deleteCategoryConfig,
+      batchAssignPlacesToCategory,
       updateSettings,
       importSettingsCode,
       refreshPlacesHours,
@@ -2487,6 +2565,7 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
       addCategoryConfig,
       updateCategoryConfig,
       deleteCategoryConfig,
+      batchAssignPlacesToCategory,
       updateSettings,
       importSettingsCode,
       refreshPlacesHours,
