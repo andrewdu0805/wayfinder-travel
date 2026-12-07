@@ -3,10 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock,
-  Dices,
   ExternalLink,
   Loader2,
-  LocateFixed,
   MessageCircle,
   Mic,
   MicOff,
@@ -16,7 +14,6 @@ import {
   Repeat,
   RotateCcw,
   Send,
-  Settings,
   Settings2,
   Sparkles,
   Train,
@@ -79,25 +76,6 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
 }
-
-const STARTER_CHIPS = [
-  {
-    label: '☕ 推薦一間台南咖啡店',
-    text: '推薦一間台南咖啡店',
-  },
-  {
-    label: '🍽️ 現在附近想吃什麼？',
-    text: '現在附近想吃什麼',
-  },
-  {
-    label: '🗓️ 高雄三天・中餐吃當地小吃・排除去過的地方',
-    text: '我要去高雄三天，要安排吃當地的小吃當中餐，其他行程方便就好，排除去過的地方',
-  },
-  {
-    label: '🗓️ 明天台北一日遊・中午吃美觀園',
-    text: '明天在台北玩一日遊，中午吃美觀園',
-  },
-];
 
 const MODE_OPTIONS: Array<{ mode: TravelMode; label: string }> = [
   { mode: 'WALK', label: '🚶 步行' },
@@ -1367,49 +1345,36 @@ export function ItineraryPlannerView({
       {/* ==================== 💬 統一對話式旅遊與美食助手（找一間店・現在吃什麼・排多日行程・延續對話調整） ==================== */}
       <section className="rounded-3xl border-2 border-teal-400/70 bg-gradient-to-br from-teal-50/40 via-white to-amber-50/40 p-3.5 sm:p-5 shadow-sm space-y-3 min-w-0">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-xs shrink-0">
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-xs shrink-0 mt-0.5">
               <MessageCircle className="h-5 w-5" />
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2 className="text-base sm:text-xl font-black text-stone-900 leading-snug">
-                💬 想吃什麼、想去哪？直接說！
+                想吃什麼、想去哪？直接說！
               </h2>
-              <p className="text-xs font-bold text-stone-500 truncate">
-                找一間店、附近吃什麼、或排順路行程，排完直接對話換店
+              <p className="text-xs sm:text-sm font-bold text-stone-500 leading-relaxed mt-0.5">
+                推薦一間店、附近吃什麼、或排多日順路行程，排完可直接對話調整
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {onOpenSettingsModal && (
-              <button
-                type="button"
-                onClick={onOpenSettingsModal}
-                title="管理自訂分類"
-                className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
-              >
-                <Settings className="h-3.5 w-3.5 text-stone-500 shrink-0" />
-                <span className="hidden sm:inline">分類設定</span>
-              </button>
-            )}
-            {(chatMessages.length > 0 || singlePick) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setChatMessages([]);
-                  setSinglePick(null);
-                  setChatInput('');
-                  setVoiceStatusMsg(null);
-                }}
-                className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-stone-600 hover:bg-stone-50 cursor-pointer"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>新話題</span>
-              </button>
-            )}
-          </div>
+          {(chatMessages.length > 0 || singlePick) && (
+            <button
+              type="button"
+              onClick={() => {
+                setChatMessages([]);
+                setSinglePick(null);
+                setChatInput('');
+                setVoiceStatusMsg(null);
+              }}
+              className="shrink-0 inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-stone-600 hover:bg-stone-50 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>新話題</span>
+            </button>
+          )}
         </div>
 
         {/* Compact Conversation Feed */}
@@ -1481,8 +1446,8 @@ export function ItineraryPlannerView({
               singlePick
                 ? '繼續說，例如：「這間不好，再換一間」、「排除去過的地方」或問別的縣市...'
                 : hasActiveItinerary
-                ? '繼續對話調整，例如：「中午這間不好，再換一間」、「第二天晚餐改吃小吃」或輸入新行程...'
-                : '直接說想吃什麼或想去哪，例如：「推薦一間台南咖啡店」或「我要去高雄三天，中餐吃當地小吃，排除去過的地方」'
+                ? '繼續對話調整，例如：「中午這間不好，再換一間」、「第二天晚餐改吃小吃」或輸入新需求...'
+                : '例如：「推薦一間台南咖啡店」或「我要去高雄三天，中餐吃當地小吃，排除去過的地方」'
             }
             className={`w-full min-w-0 rounded-2xl border-2 p-3 text-sm sm:text-base font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none leading-snug transition-colors ${
               isListening
@@ -1500,7 +1465,7 @@ export function ItineraryPlannerView({
               id="btn-voice-dictation"
               type="button"
               onClick={handleToggleVoiceInput}
-              className={`shrink-0 inline-flex items-center justify-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm font-black shadow-xs transition-all cursor-pointer bg-rose-600 text-white hover:bg-rose-700 ${
+              className={`shrink-0 inline-flex items-center justify-center gap-1.5 rounded-2xl px-4 py-2.5 text-sm font-black shadow-xs transition-all cursor-pointer bg-rose-600 text-white hover:bg-rose-700 ${
                 isListening ? 'animate-pulse ring-4 ring-rose-200' : ''
               }`}
             >
@@ -1532,35 +1497,33 @@ export function ItineraryPlannerView({
               {isGenerating ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                  <span className="truncate">
-                    正在安排第 {(generatingDay ?? 0) + 1} 天行程...
-                  </span>
+                  <span>正在安排第 {(generatingDay ?? 0) + 1} 天行程...</span>
                 </>
               ) : isLocating ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                  <span className="truncate">正在定位附近美食...</span>
+                  <span>正在定位附近美食...</span>
                 </>
               ) : liveFollowUp ? (
                 <>
                   <Repeat className="h-4 w-4 shrink-0" />
-                  <span className="truncate">
+                  <span>
                     {liveFollowUp.type === 'next_single_pick'
-                      ? '🎲 馬上幫您換一間'
+                      ? '換一間推薦'
                       : liveFollowUp.type === 'swap_itinerary_stop'
-                      ? `🔄 換掉 Day ${liveFollowUp.dayIndex + 1} ${liveFollowUp.slotLabel}`
+                      ? `換掉 Day ${liveFollowUp.dayIndex + 1} ${liveFollowUp.slotLabel}`
                       : liveFollowUp.type === 'remove_itinerary_stop'
-                      ? `🗑️ 移除 Day ${liveFollowUp.dayIndex + 1} ${liveFollowUp.slotLabel}`
+                      ? `移除 Day ${liveFollowUp.dayIndex + 1} ${liveFollowUp.slotLabel}`
                       : liveFollowUp.type === 'replan_with_modifier'
-                      ? `✨ ${liveFollowUp.label}`
-                      : '✨ 套用篩選'}
+                      ? liveFollowUp.label
+                      : '套用篩選'}
                   </span>
                 </>
               ) : liveSingleIntent ? (
                 <>
                   <Sparkles className="h-4 w-4 shrink-0" />
-                  <span className="truncate">
-                    ✨ 推薦 1 間「
+                  <span>
+                    推薦 1 間「
                     {liveSingleIntent.cityQuery ||
                       (liveSingleIntent.wantsNearby ? '附近' : activeCity)}
                     ・{liveSingleIntent.keywordLabel}」
@@ -1569,93 +1532,12 @@ export function ItineraryPlannerView({
               ) : (
                 <>
                   <Send className="h-4 w-4 shrink-0" />
-                  <span className="truncate">送出（自動幫你找店或排行程）</span>
+                  <span>送出</span>
                 </>
               )}
             </button>
           </div>
         </form>
-
-        {/* Context-Aware 1-Tap Quick Chips */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {singlePick ? (
-            <>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit('這間不好，再換一間')}
-                className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-extrabold text-amber-900 hover:bg-amber-100 cursor-pointer"
-              >
-                🎲 這間不好，再換一間
-              </button>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit('排除去過的地方')}
-                className="rounded-full border border-stone-300 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
-              >
-                🚫 只要沒去過的
-              </button>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit('現在附近想吃什麼')}
-                className="inline-flex items-center gap-1 rounded-full border border-teal-300 bg-teal-50 px-3 py-1 text-xs font-extrabold text-teal-800 hover:bg-teal-100 cursor-pointer"
-              >
-                <LocateFixed className="h-3 w-3" />
-                附近吃什麼
-              </button>
-            </>
-          ) : hasActiveItinerary ? (
-            <>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit('中午這間不好，再換一間')}
-                className="rounded-full border border-indigo-300 bg-indigo-50 px-3 py-1 text-xs font-extrabold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
-              >
-                🔄 中午這間不好，再換一間
-              </button>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit('下午茶換一間')}
-                className="rounded-full border border-indigo-200 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
-              >
-                🔄 下午茶換一間
-              </button>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit('排除去過的地方')}
-                className="rounded-full border border-stone-300 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
-              >
-                🚫 排除去過的地方
-              </button>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit('現在附近想吃什麼')}
-                className="inline-flex items-center gap-1 rounded-full border border-teal-300 bg-teal-50 px-3 py-1 text-xs font-extrabold text-teal-800 hover:bg-teal-100 cursor-pointer"
-              >
-                <Dices className="h-3 w-3" />
-                隨便抽一間吃的
-              </button>
-            </>
-          ) : (
-            STARTER_CHIPS.map((chip, idx) => (
-              <button
-                key={idx}
-                type="button"
-                disabled={isGenerating}
-                onClick={() => handleChatSubmit(chip.text)}
-                className="rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:border-teal-400 hover:bg-teal-50/50 transition-colors cursor-pointer"
-              >
-                {chip.label}
-              </button>
-            ))
-          )}
-        </div>
 
         {/* Optional Collapsible Manual Controls (collapsed by default!) */}
         <div className="pt-1 border-t border-stone-200/70">
@@ -2533,7 +2415,7 @@ export function ItineraryPlannerView({
             </div>
           </div>
 
-          {/* Bottom Quick Follow-Up Bar right under the timeline */}
+          {/* Bottom Follow-Up Chat Bar right under the timeline */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -2541,29 +2423,9 @@ export function ItineraryPlannerView({
             }}
             className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/50 p-3 space-y-2"
           >
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-xs font-black text-indigo-950">
-                💬 行程有哪一站想換？直接接著說：
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => handleChatSubmit('中午這間不好，再換一間')}
-                  className="rounded-full bg-white border border-indigo-300 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
-                >
-                  🔄 中午換一間
-                </button>
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => handleChatSubmit('下午茶換一間')}
-                  className="rounded-full bg-white border border-indigo-200 px-2.5 py-0.5 text-[11px] font-extrabold text-stone-700 hover:bg-indigo-50 cursor-pointer"
-                >
-                  🔄 下午茶換一間
-                </button>
-              </div>
-            </div>
+            <p className="text-xs font-black text-indigo-950">
+              💬 行程有哪一站想調整？直接接著說：
+            </p>
             <div className="flex items-center gap-2">
               <input
                 type="text"
