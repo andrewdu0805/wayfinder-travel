@@ -491,6 +491,14 @@ export function buildDayBlocks(
   const s = timeToMins(startTime);
   const e = endTime ? timeToMins(endTime) : 18 * 60 + 30;
   const wantsDinner = /晚餐|晚上吃|宵夜/.test(intentText);
+  const excludeVisited = /排除去過|不要去過|沒去過|未訪|只排沒去|別排去過/.test(
+    intentText
+  );
+  const wantsStreetFoodLunch =
+    /(當地|在地|台灣|台南|高雄|台北|台中|嘉義)?的?小吃/.test(intentText) &&
+    !/晚餐.{0,6}小吃|宵夜.{0,6}小吃/.test(intentText);
+  const wantsStreetFoodDinner =
+    /(晚餐|晚上|宵夜).{0,8}小吃|小吃.{0,8}(晚餐|晚上|宵夜)/.test(intentText);
   const blocks: IntentStepBlock[] = [];
   const push = (
     id: string,
@@ -499,13 +507,24 @@ export function buildDayBlocks(
     sub_category: string,
     only_unvisited = false
   ) =>
-    blocks.push({ id, label, primary_category, sub_category, only_unvisited });
+    blocks.push({
+      id,
+      label,
+      primary_category,
+      sub_category,
+      only_unvisited: excludeVisited || only_unvisited,
+    });
 
   if (s <= 11 * 60 && e >= 12 * 60) {
     push('d-museum', '🏛️ 上午景點', 'museum_culture', 'museum', true);
   }
   if (s <= 13 * 60 + 30 && e >= 12 * 60) {
-    push('d-lunch', '🍴 午餐', 'restaurant', 'meal');
+    push(
+      'd-lunch',
+      wantsStreetFoodLunch ? '🥢 午餐（在地小吃）' : '🍴 午餐',
+      'restaurant',
+      wantsStreetFoodLunch ? 'street_food' : 'meal'
+    );
   }
   if (s <= 15 * 60 && e >= 16 * 60) {
     push('d-landmark', '⛩️ 下午景點／漫步', 'museum_culture', 'landmark');
@@ -514,14 +533,24 @@ export function buildDayBlocks(
     push('d-snack', '☕ 下午茶／點心', 'restaurant', 'snack_dessert');
   }
   if ((wantsDinner || (endTime && e >= 19 * 60)) && s <= 18 * 60) {
-    push('d-dinner', '🍽️ 晚餐', 'restaurant', 'meal');
+    push(
+      'd-dinner',
+      wantsStreetFoodDinner ? '🥢 晚餐（在地小吃）' : '🍽️ 晚餐',
+      'restaurant',
+      wantsStreetFoodDinner ? 'street_food' : 'meal'
+    );
   }
   if (kind === 'departure' || (kind === 'single' && blocks.length <= 4)) {
     push('d-souvenir', '🎁 順路買伴手禮', 'restaurant', 'souvenir');
   }
   if (blocks.length === 0) {
     push('d-landmark', '⛩️ 順路景點', 'museum_culture', 'landmark');
-    push('d-meal', '🍴 用餐', 'restaurant', 'meal');
+    push(
+      'd-meal',
+      wantsStreetFoodLunch ? '🥢 用餐（在地小吃）' : '🍴 用餐',
+      'restaurant',
+      wantsStreetFoodLunch ? 'street_food' : 'meal'
+    );
   }
   return blocks;
 }
@@ -725,6 +754,7 @@ export function parseTripFromText(
   const dn = clean.match(new RegExp(`${NUM}\\s*天\\s*${NUM}\\s*夜`));
   const nights = clean.match(new RegExp(`住(?:個)?\\s*${NUM}\\s*晚|${NUM}\\s*晚`));
   const multiDays = clean.match(new RegExp(`${NUM}\\s*(?:日遊|日行程|天行程|天旅遊)`));
+  const plainDays = clean.match(new RegExp(`(?<!第)${NUM}\\s*天(?!前|後)`));
   const nthDay = Array.from(clean.matchAll(new RegExp(`第\\s*${NUM}\\s*天`, 'g')))
     .map((m) => parseCnNumber(m[1]))
     .filter((n) => !isNaN(n));
@@ -736,6 +766,8 @@ export function parseTripFromText(
     if (!isNaN(n)) out.numDays = n + 1;
   } else if (multiDays) {
     out.numDays = parseCnNumber(multiDays[1]);
+  } else if (plainDays) {
+    out.numDays = parseCnNumber(plainDays[1]);
   } else if (nthDay.length > 0) {
     out.numDays = Math.max(...nthDay);
   } else if (/過夜|住一晚/.test(clean) || out.hotelName) {

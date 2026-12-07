@@ -893,10 +893,24 @@ export async function POST(req: NextRequest) {
         continue;
       }
 
+      const excludeAllVisited =
+        /排除去過|不要去過|沒去過|未訪|只排沒去|別排去過/.test(intentText);
+
       if (p.visit_status === 'visited_skip' && !isExplicitlyPinned) {
         excludedClosedPlaces.push({
           name: p.name,
           reason: '已標記「去過不推」，自動略過',
+        });
+        continue;
+      }
+      if (
+        excludeAllVisited &&
+        p.visit_status === 'visited_revisit' &&
+        !isExplicitlyPinned
+      ) {
+        excludedClosedPlaces.push({
+          name: p.name,
+          reason: '依您的需求「排除去過的地方」，自動略過已訪地點',
         });
         continue;
       }
@@ -930,6 +944,8 @@ export async function POST(req: NextRequest) {
     }
 
     // Ensure sightseeing diversity AND city-wide fallback when strict neighborhood radius lacks attractions or total places
+    const excludeAllVisitedFallback =
+      /排除去過|不要去過|沒去過|未訪|只排沒去|別排去過/.test(intentText);
     const sightseeingCount = spatialCandidates.filter(
       (c) => c.primary_category !== 'restaurant'
     ).length;
@@ -940,6 +956,7 @@ export async function POST(req: NextRequest) {
       for (const p of allPlaces) {
         if (existingIds.has(p.id) || p.city !== targetCity) continue;
         if (excludedIdsInPrompt.has(p.id) || p.visit_status === 'visited_skip') continue;
+        if (excludeAllVisitedFallback && p.visit_status === 'visited_revisit') continue;
         if (p.business_status === 'CLOSED_PERMANENTLY' || p.business_status === 'CLOSED_TEMPORARILY') continue;
         if (isPlaceClosedAllDay(p.opening_hours_json, targetDayOfWeek)) continue;
         const dist = calculateDistanceMeters(

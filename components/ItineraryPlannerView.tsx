@@ -3,8 +3,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock,
+  Dices,
   ExternalLink,
   Loader2,
+  LocateFixed,
+  MessageCircle,
   Mic,
   MicOff,
   Minus,
@@ -12,6 +15,8 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  Send,
+  Settings,
   Settings2,
   Sparkles,
   Train,
@@ -63,33 +68,34 @@ import {
   findSingleRecommendations,
   formatSingleRecommendHours,
 } from '@/lib/single-recommend';
+import {
+  findReplacementForStop,
+  parseFollowUpCommand,
+} from '@/lib/chat-followup';
 import { RouteVisualizerMap } from './RouteVisualizerMap';
-import { EatNowWidget } from './EatNowWidget';
 
-const QUICK_DIALOG_PRESETS = [
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+const STARTER_CHIPS = [
   {
-    badge: '☕ 單間推薦：推薦一間在嘉義的咖啡廳給我',
-    text: '推薦一間在嘉義的咖啡廳給我',
+    label: '☕ 推薦一間台南咖啡店',
+    text: '推薦一間台南咖啡店',
   },
   {
-    badge: '🚶 單日慢遊：中西區步行順路行程',
-    text: '明天想去台南中西區玩一日行程，用步行的安排近一點的店',
+    label: '🍽️ 現在附近想吃什麼？',
+    text: '現在附近想吃什麼',
   },
   {
-    badge: '🥢 指定美食：高雄鹽埕・中午吃鴨肉珍',
-    text: '明天去高雄鹽埕一日遊，中午要在鴨肉珍吃，騎機車',
+    label: '🗓️ 高雄三天・中餐吃當地小吃・排除去過的地方',
+    text: '我要去高雄三天，要安排吃當地的小吃當中餐，其他行程方便就好，排除去過的地方',
   },
   {
-    badge: '🚄 趕車一日遊：10:30 到台南・16:30 高鐵回程',
-    text: '明天 10:30 搭高鐵到台南一日遊，16:30 搭高鐵回程，騎機車',
-  },
-  {
-    badge: '🏨 2天1夜：住台南晶英酒店（步行）',
-    text: '明天 10:00 坐火車到台南，住台南晶英酒店一晚，隔天下午 4 點搭火車回去，步行',
-  },
-  {
-    badge: '🧳 3天2夜：住台南大飯店（機車）',
-    text: '明天 10:30 坐高鐵到台南，住台南大飯店兩晚，第三天下午 4 點半搭高鐵回程，騎機車',
+    label: '🗓️ 明天台北一日遊・中午吃美觀園',
+    text: '明天在台北玩一日遊，中午吃美觀園',
   },
 ];
 
@@ -205,6 +211,15 @@ export function ItineraryPlannerView({
   );
   const [singlePickIndex, setSinglePickIndex] = useState(0);
 
+  // Unified conversational assistant states
+  const [chatInput, setChatInput] = useState('');
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [userCoords, setUserCoords] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const [isLocating, setIsLocating] = useState(false);
+
   // Voice Recognition (Web Speech API) states
   const [isListening, setIsListening] = useState(false);
   const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
@@ -222,10 +237,35 @@ export function ItineraryPlannerView({
   const activePlanIndex = activeDay?.activePlanIndex || 0;
   const activePlan = plans[activePlanIndex] || null;
   const isMultiDay = trip.numDays > 1;
+  const hasActiveItinerary = Boolean(
+    !singlePick && trip.days.some((d) => (d.plans[d.activePlanIndex]?.stops?.length || 0) > 0)
+  );
+
+  const liveFollowUp = useMemo(
+    () =>
+      parseFollowUpCommand(chatInput, {
+        hasActiveItinerary,
+        hasActiveSinglePick: Boolean(singlePick),
+        activeDayIndex: trip.activeDayIndex,
+        days: trip.days,
+        categoryConfigs,
+      }),
+    [
+      chatInput,
+      hasActiveItinerary,
+      singlePick,
+      trip.activeDayIndex,
+      trip.days,
+      categoryConfigs,
+    ]
+  );
 
   const liveSingleIntent = useMemo(
-    () => detectSingleRecommendQuery(intentText, categoryConfigs),
-    [intentText, categoryConfigs]
+    () =>
+      liveFollowUp
+        ? null
+        : detectSingleRecommendQuery(chatInput, categoryConfigs),
+    [chatInput, categoryConfigs, liveFollowUp]
   );
 
   // Build clean city list prioritized by the user's actual saved places!
@@ -819,19 +859,413 @@ export function ItineraryPlannerView({
     setIsLookingUpHotel(false);
   };
 
-  const handleIntentTextChange = (newText: string) => {
-    setIntentText(newText);
-    if (newText.trim()) {
-      setTrip((t) => applyParsedToTrip(t, parseTripFromText(newText, places)));
-    }
-  };
+  const appendChat = useCallback((role: 'user' | 'assistant', text: string) => {
+    setChatMessages((prev) => [
+      ...prev.slice(-11),
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role,
+        text,
+      },
+    ]);
+  }, []);
 
-  const applyFullSentence = (text: string) => {
-    const fresh = tripFromText(text, trip.destId, trip.travelMode, places);
-    setIntentText(text);
-    setSessionSkippedIds([]);
-    generateAllDays(fresh, text, []);
-  };
+  const recalculatePlanStopsForDay = useCallback(
+    (dayIdx: number, nextStopsRaw: ItineraryStop[]) => {
+      const targetDay = trip.days[dayIdx];
+      const targetPlan =
+        targetDay?.plans[targetDay.activePlanIndex] || targetDay?.plans[0];
+      if (!targetDay || !targetPlan) return;
+
+      let clock = targetPlan.start_time;
+      let prevLat = targetPlan.origin.latitude;
+      let prevLng = targetPlan.origin.longitude;
+      let totalTravel = 0;
+      let totalDist = 0;
+      let totalStay = 0;
+
+      const recalculatedStops: ItineraryStop[] = nextStopsRaw.map((stop, idx) => {
+        const dist = calculateDistanceMeters(
+          prevLat,
+          prevLng,
+          stop.place.latitude,
+          stop.place.longitude
+        );
+        const tMins = estimateTravelMins(dist, targetPlan.travel_mode);
+        const arr = addMinutesToTime(clock, tMins);
+        const dep = addMinutesToTime(arr, stop.stay_mins);
+        const openInfo = checkPlaceOpenAtTime(
+          stop.place.opening_hours_json,
+          stop.place.business_status,
+          arr,
+          targetDay.dayOfWeek
+        );
+
+        clock = dep;
+        prevLat = stop.place.latitude;
+        prevLng = stop.place.longitude;
+        totalTravel += tMins;
+        totalDist += dist;
+        totalStay += stop.stay_mins;
+
+        return {
+          ...stop,
+          stop_order: idx + 1,
+          travel_mins_from_prev: tMins,
+          distance_meters_from_prev: dist,
+          arrival_time: arr,
+          departure_time: dep,
+          is_open_at_arrival: openInfo.isOpen,
+          open_status_note: openInfo.note,
+        };
+      });
+
+      const updatedPlan: ItineraryPlan = {
+        ...targetPlan,
+        stops: recalculatedStops,
+        total_travel_mins: totalTravel,
+        total_distance_meters: totalDist,
+        total_duration_mins: totalTravel + totalStay,
+        google_maps_nav_url: buildGoogleMapsDirUrl(
+          targetPlan.origin,
+          recalculatedStops.map((s) => s.place),
+          targetPlan.travel_mode,
+          targetPlan.end_anchor
+        ),
+      };
+
+      patchDay(dayIdx, (d) => ({
+        plans: d.plans.map((pl, idx) =>
+          idx === d.activePlanIndex ? updatedPlan : pl
+        ),
+      }));
+    },
+    [trip.days, patchDay]
+  );
+
+  const resolveGpsLocation = useCallback(async (): Promise<{
+    coords: { lat: number; lng: number } | null;
+    nearestCity: string | null;
+  }> => {
+    if (userCoords) {
+      let nearestCity: string | null = null;
+      let bestDist = Infinity;
+      for (const p of places) {
+        if (!p.city || typeof p.latitude !== 'number') continue;
+        const d = calculateDistanceMeters(
+          userCoords.lat,
+          userCoords.lng,
+          p.latitude,
+          p.longitude
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          nearestCity = p.city;
+        }
+      }
+      return { coords: userCoords, nearestCity };
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      return { coords: null, nearestCity: null };
+    }
+    setIsLocating(true);
+    try {
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 4500,
+          maximumAge: 60000,
+        });
+      });
+      const coords = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+      };
+      setUserCoords(coords);
+      let nearestCity: string | null = null;
+      let bestDist = Infinity;
+      for (const p of places) {
+        if (!p.city || typeof p.latitude !== 'number') continue;
+        const d = calculateDistanceMeters(
+          coords.lat,
+          coords.lng,
+          p.latitude,
+          p.longitude
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          nearestCity = p.city;
+        }
+      }
+      setIsLocating(false);
+      return { coords, nearestCity };
+    } catch {
+      setIsLocating(false);
+      return { coords: null, nearestCity: null };
+    }
+  }, [places, userCoords]);
+
+  const handleChatSubmit = useCallback(
+    async (rawText: string) => {
+      const clean = rawText.trim();
+      if (!clean || isGenerating) return;
+
+      setErrorMsg(null);
+      setVoiceStatusMsg(null);
+      setChatInput('');
+      appendChat('user', clean);
+
+      // 1. Check conversational follow-up commands first!
+      const followUp = parseFollowUpCommand(clean, {
+        hasActiveItinerary,
+        hasActiveSinglePick: Boolean(singlePick),
+        activeDayIndex: trip.activeDayIndex,
+        days: trip.days,
+        categoryConfigs,
+      });
+
+      if (followUp) {
+        if (followUp.type === 'next_single_pick' && singlePick) {
+          if (singlePick.candidates.length <= 1) {
+            appendChat(
+              'assistant',
+              `😅 口袋名單中目前在「${singlePick.cityLabel}」只有這一間符合的「${singlePick.intent.keywordLabel}」，可以直接點下方按鈕去 Google Maps 找更多！`
+            );
+            return;
+          }
+          const nextIdx = (singlePickIndex + 1) % singlePick.candidates.length;
+          setSinglePickIndex(nextIdx);
+          const nextPlace = singlePick.candidates[nextIdx];
+          appendChat(
+            'assistant',
+            `🎲 幫您換一間：「${nextPlace.name}」（${nextPlace.city}${nextPlace.district ? `・${nextPlace.district}` : ''}${nextPlace.rating ? `・⭐ ${nextPlace.rating}` : ''}）！不喜歡可以再說「換一間」。`
+          );
+          return;
+        }
+
+        if (followUp.type === 'refine_single_unvisited' && singlePick) {
+          const targetDow = getDayOfWeekFromDateStr(trip.startDate);
+          const refined = findSingleRecommendations(
+            `${intentText || singlePick.intent.keywordLabel} ${singlePick.cityLabel} 排除去過的地方`,
+            places,
+            categoryConfigs,
+            activeCity,
+            targetDow,
+            userCoords
+          );
+          if (refined && refined.candidates.length > 0) {
+            setSinglePick(refined);
+            setSinglePickIndex(0);
+            appendChat(
+              'assistant',
+              `🚫 已排除去過的地方，為您挑選還沒去過的「${refined.candidates[0].name}」！`
+            );
+          } else {
+            appendChat(
+              'assistant',
+              '😅 排除去過的地方後，這個分類暫時沒有未訪口袋名單了，可以直接用下方 Google Maps 找新店！'
+            );
+          }
+          return;
+        }
+
+        if (followUp.type === 'swap_itinerary_stop') {
+          const targetDay = trip.days[followUp.dayIndex];
+          const targetPlan =
+            targetDay?.plans[targetDay.activePlanIndex] || targetDay?.plans[0];
+          const targetStop = targetPlan?.stops[followUp.stopIndex];
+          if (!targetDay || !targetPlan || !targetStop) {
+            appendChat('assistant', '找不到要替換的站點，請試著說清楚第幾站或店名喔！');
+            return;
+          }
+
+          const usedIds = new Set<string>();
+          for (const d of trip.days) {
+            const pl = d.plans[d.activePlanIndex] || d.plans[0];
+            pl?.stops.forEach((s) => usedIds.add(s.place.id));
+          }
+          const rejectedSet = new Set<string>([
+            ...sessionSkippedIds,
+            targetStop.place.id,
+          ]);
+          const prevStop =
+            followUp.stopIndex > 0
+              ? targetPlan.stops[followUp.stopIndex - 1]
+              : null;
+          const prevCoord = prevStop
+            ? { lat: prevStop.place.latitude, lng: prevStop.place.longitude }
+            : {
+                lat: targetPlan.origin.latitude,
+                lng: targetPlan.origin.longitude,
+              };
+          const excludeVisited =
+            /排除去過|不要去過|沒去過|未訪/.test(intentText) ||
+            /排除去過|不要去過|沒去過|未訪/.test(clean);
+
+          const replacement = findReplacementForStop({
+            targetStop,
+            prevCoord,
+            allPlaces: places,
+            usedPlaceIds: usedIds,
+            rejectedIds: rejectedSet,
+            targetCity: activeCity,
+            dayOfWeek: targetDay.dayOfWeek,
+            excludeVisited,
+            requestedSubCategory: followUp.requestedSubCategory,
+            requestedKeywordRegex: followUp.requestedKeywordRegex,
+          });
+
+          if (!replacement) {
+            appendChat(
+              'assistant',
+              `😅 在「${activeCity}」的口袋名單中，暫時找不到其他還沒排進來的同類型店家可以替換「${targetStop.place.name}」了。`
+            );
+            return;
+          }
+
+          const oldPlace = targetStop.place;
+          setSessionSkippedIds((prev) =>
+            prev.includes(oldPlace.id) ? prev : [...prev, oldPlace.id]
+          );
+
+          const nextAlternatives = [
+            {
+              place: oldPlace,
+              distance_from_prev_meters: targetStop.distance_meters_from_prev,
+              travel_mins_from_prev: targetStop.travel_mins_from_prev,
+              open_status_note: '原排程店家（可隨時換回）',
+            },
+            ...targetStop.alternatives.filter(
+              (alt) => alt.place.id !== replacement.id
+            ),
+          ];
+
+          const nextStops = targetPlan.stops.map((st, idx) =>
+            idx === followUp.stopIndex
+              ? {
+                  ...st,
+                  place: replacement,
+                  stay_mins: replacement.estimated_stay_mins || st.stay_mins,
+                  ai_reason: `💬 依您的對話指令替換為「${replacement.name}」！`,
+                  alternatives: nextAlternatives,
+                }
+              : st
+          );
+
+          recalculatePlanStopsForDay(followUp.dayIndex, nextStops);
+          if (trip.activeDayIndex !== followUp.dayIndex) {
+            updateTrip({ activeDayIndex: followUp.dayIndex });
+          }
+
+          appendChat(
+            'assistant',
+            `🔄 已將 Day ${followUp.dayIndex + 1} ${followUp.slotLabel}的「${oldPlace.name}」換成「${replacement.name}」（${replacement.district || replacement.city}${replacement.rating ? `・⭐ ${replacement.rating}` : ''}）！還想換哪一站直接跟我說。`
+          );
+          return;
+        }
+
+        if (followUp.type === 'remove_itinerary_stop') {
+          const targetDay = trip.days[followUp.dayIndex];
+          const targetPlan =
+            targetDay?.plans[targetDay.activePlanIndex] || targetDay?.plans[0];
+          const targetStop = targetPlan?.stops[followUp.stopIndex];
+          if (!targetDay || !targetPlan || !targetStop || targetPlan.stops.length <= 1) {
+            appendChat('assistant', '這天只剩最後一站了，若想換掉這站可以直接說「換一間」喔！');
+            return;
+          }
+          const nextStops = targetPlan.stops.filter(
+            (_, idx) => idx !== followUp.stopIndex
+          );
+          recalculatePlanStopsForDay(followUp.dayIndex, nextStops);
+          appendChat(
+            'assistant',
+            `🗑️ 已將 Day ${followUp.dayIndex + 1} ${followUp.slotLabel}的「${targetStop.place.name}」移除並重算時間。`
+          );
+          return;
+        }
+
+        if (followUp.type === 'replan_with_modifier') {
+          const combined = `${intentText ? `${intentText}，` : ''}${followUp.appendPrompt}`;
+          setIntentText(combined);
+          const fresh = tripFromText(combined, trip.destId, trip.travelMode, places);
+          await generateAllDays(fresh, combined, []);
+          appendChat('assistant', `✅ 已「${followUp.label}」！有哪一站不滿意直接跟我說。`);
+          return;
+        }
+      }
+
+      // 2. Check Single-Place / 「現在想吃什麼」 Recommendation!
+      const singleIntent = detectSingleRecommendQuery(clean, categoryConfigs);
+      if (singleIntent) {
+        let coordsToUse = userCoords;
+        let cityForSingle = activeCity;
+        if (singleIntent.wantsNearby) {
+          const gps = await resolveGpsLocation();
+          if (gps.coords) coordsToUse = gps.coords;
+          if (gps.nearestCity) cityForSingle = gps.nearestCity;
+        }
+        const targetDow = getDayOfWeekFromDateStr(trip.startDate);
+        const singleRes = findSingleRecommendations(
+          clean,
+          places,
+          categoryConfigs,
+          cityForSingle,
+          targetDow,
+          coordsToUse
+        );
+        if (singleRes) {
+          setIntentText(clean);
+          setSinglePick(singleRes);
+          setSinglePickIndex(0);
+          if (singleRes.candidates.length > 0) {
+            const top = singleRes.candidates[0];
+            appendChat(
+              'assistant',
+              `✨ 幫您推薦「${singleRes.cityLabel}・${singleRes.intent.keywordLabel}」：**${top.name}**（${top.district || top.city}${top.rating ? `・⭐ ${top.rating}` : ''}）！這間不喜歡直接跟我說「再換一間」。`
+            );
+          } else {
+            appendChat(
+              'assistant',
+              `口袋名單中目前在「${singleRes.cityLabel}」還沒有「${singleRes.intent.keywordLabel}」，已為您準備好 Google Maps 搜尋按鈕！`
+            );
+          }
+          return;
+        }
+      }
+
+      // 3. Otherwise: Full Multi-Day / Single-Day Itinerary!
+      const fresh = tripFromText(clean, trip.destId, trip.travelMode, places);
+      setIntentText(clean);
+      setSessionSkippedIds([]);
+      await generateAllDays(fresh, clean, []);
+
+      const parsedCity = fresh.city || getDest(fresh.destId).city;
+      const tags: string[] = [];
+      if (/排除去過|不要去過|沒去過|未訪/.test(clean)) tags.push('已排除去過的地方');
+      if (/小吃/.test(clean)) tags.push('中餐優先排在地小吃');
+      appendChat(
+        'assistant',
+        `✅ 已排好「${parsedCity} ${nightsLabel(fresh.numDays)}」順路行程${tags.length ? `（${tags.join('、')}）` : ''}！看完如果想換任何一站，直接跟我說「中午這間不好，再換一間」就好。`
+      );
+    },
+    [
+      activeCity,
+      appendChat,
+      categoryConfigs,
+      generateAllDays,
+      hasActiveItinerary,
+      intentText,
+      isGenerating,
+      places,
+      recalculatePlanStopsForDay,
+      resolveGpsLocation,
+      sessionSkippedIds,
+      singlePick,
+      singlePickIndex,
+      trip,
+      userCoords,
+    ]
+  );
 
   // -------------------------------------------------------------------------
   // Voice input
@@ -872,9 +1306,11 @@ export function ItineraryPlannerView({
       recognition.interimResults = true;
 
       latestTranscriptRef.current = '';
-      setIntentText('');
+      setChatInput('');
       setVoiceStatusMsg(
-        '🎙️ 請直接說想去哪（例如：「明天去台北玩一日行程，中午在美觀園吃飯」）'
+        hasActiveItinerary
+          ? '🎙️ 請直接說想調整哪一站（例：「中午這間不好，再換一間」）'
+          : '🎙️ 請直接說想吃什麼或想去哪（例：「推薦一間台南咖啡店」或「去高雄三天，中餐吃小吃」）'
       );
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -885,7 +1321,7 @@ export function ItineraryPlannerView({
         }
         const cleaned = fullText.trim();
         latestTranscriptRef.current = cleaned;
-        handleIntentTextChange(cleaned);
+        setChatInput(cleaned);
       };
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -904,8 +1340,8 @@ export function ItineraryPlannerView({
         setIsListening(false);
         const finalSpoken = latestTranscriptRef.current.trim();
         if (finalSpoken) {
-          setVoiceStatusMsg('✅ 已聽懂需求，正在安排順路行程...');
-          applyFullSentence(finalSpoken);
+          setVoiceStatusMsg('✅ 已聽懂，正在為您處理...');
+          handleChatSubmit(finalSpoken);
         } else {
           setVoiceStatusMsg(null);
         }
@@ -920,79 +1356,6 @@ export function ItineraryPlannerView({
     }
   };
 
-  const handleAddEatNowPlace = (placeToAdd: SavedPlace) => {
-    if (!activePlan) {
-      handleSelectCity(placeToAdd.city || activeCity);
-      setIntentText((prev) =>
-        prev.includes(placeToAdd.name)
-          ? prev
-          : `${prev ? prev + '，' : ''}想順路吃「${placeToAdd.name}」`
-      );
-      return;
-    }
-
-    if (activePlan.stops.some((s) => s.place.id === placeToAdd.id)) {
-      return;
-    }
-
-    const lastStop = activePlan.stops[activePlan.stops.length - 1];
-    const fromLat = lastStop ? lastStop.place.latitude : activePlan.origin.latitude;
-    const fromLng = lastStop ? lastStop.place.longitude : activePlan.origin.longitude;
-    const fromDep = lastStop ? lastStop.departure_time : activePlan.start_time;
-
-    const distM = calculateDistanceMeters(
-      fromLat,
-      fromLng,
-      placeToAdd.latitude,
-      placeToAdd.longitude
-    );
-    const travelMins = estimateTravelMins(distM, activePlan.travel_mode);
-    const arrival = addMinutesToTime(fromDep, travelMins);
-    const stayMins = placeToAdd.estimated_stay_mins || 60;
-    const departure = addMinutesToTime(arrival, stayMins);
-    const openCheck = checkPlaceOpenAtTime(
-      placeToAdd.opening_hours_json,
-      placeToAdd.business_status,
-      arrival,
-      activeDay?.dayOfWeek
-    );
-
-    const newStop: ItineraryStop = {
-      stop_order: activePlan.stops.length + 1,
-      place: placeToAdd,
-      arrival_time: arrival,
-      departure_time: departure,
-      stay_mins: stayMins,
-      travel_mins_from_prev: travelMins,
-      distance_meters_from_prev: Math.round(distM),
-      is_open_at_arrival: openCheck.isOpen,
-      open_status_note: openCheck.note,
-      ai_reason: '🍽️ 由「現在想吃什麼」即時加入的順路美食站點',
-      alternatives: [],
-    };
-
-    const nextStops = [...activePlan.stops, newStop];
-    const nextPlan: ItineraryPlan = {
-      ...activePlan,
-      stops: nextStops,
-      total_distance_meters:
-        activePlan.total_distance_meters + Math.round(distM),
-      total_travel_mins: activePlan.total_travel_mins + travelMins,
-      total_duration_mins:
-        activePlan.total_duration_mins + travelMins + stayMins,
-      google_maps_nav_url: buildGoogleMapsDirUrl(
-        activePlan.origin,
-        nextStops.map((s) => s.place),
-        activePlan.travel_mode,
-        activePlan.end_anchor
-      ),
-    };
-
-    setPlans((prev) =>
-      prev.map((pl, idx) => (idx === activePlanIndex ? nextPlan : pl))
-    );
-  };
-
   const hasAdvancedConfigured =
     Boolean(trip.arrivalStationId) ||
     Boolean(trip.departureStationId) ||
@@ -1001,227 +1364,79 @@ export function ItineraryPlannerView({
 
   return (
     <div className="space-y-4 w-full max-w-full min-w-0">
-      {/* ==================== 🍽️ 現在想吃什麼？（依目前行政區快速找吃） ==================== */}
-      <EatNowWidget
-        defaultCity={activeCity}
-        defaultDistrict="ALL"
-        activeDayOfWeek={activeDay?.dayOfWeek}
-        onAddPlaceToItinerary={handleAddEatNowPlace}
-        onOpenSettingsModal={onOpenSettingsModal}
-      />
-
-      {/* ==================== ✨ 極簡直覺排行程（免填一堆表單！） ==================== */}
-      <section className="rounded-3xl border-2 border-amber-400/80 bg-white p-3.5 sm:p-6 shadow-sm space-y-3.5 min-w-0">
-        {/* 標題列 ＋ 語音／範例／清空（自動換行，絕不超出手機畫面！） */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-2xl bg-amber-500 text-white shadow-xs shrink-0">
-              <Sparkles className="h-5 w-5" />
+      {/* ==================== 💬 統一對話式旅遊與美食助手（找一間店・現在吃什麼・排多日行程・延續對話調整） ==================== */}
+      <section className="rounded-3xl border-2 border-teal-400/70 bg-gradient-to-br from-teal-50/40 via-white to-amber-50/40 p-3.5 sm:p-5 shadow-sm space-y-3 min-w-0">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-xs shrink-0">
+              <MessageCircle className="h-5 w-5" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-xl font-extrabold text-stone-900 leading-snug">
-                ✨ 簡單排順路行程
+              <h2 className="text-base sm:text-xl font-black text-stone-900 leading-snug">
+                💬 想吃什麼、想去哪？直接說！
               </h2>
               <p className="text-xs font-bold text-stone-500 truncate">
-                選城市直接排，或說一句話指定想吃的店
+                找一間店、附近吃什麼、或排順路行程，排完直接對話換店
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto min-w-0">
-            <button
-              id="btn-voice-dictation"
-              type="button"
-              onClick={handleToggleVoiceInput}
-              className={`flex-1 min-w-[120px] sm:flex-initial inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs sm:text-sm font-extrabold shadow-xs transition-all cursor-pointer bg-rose-600 text-white hover:bg-rose-700 ${
-                isListening ? 'animate-pulse ring-4 ring-rose-200' : ''
-              }`}
-            >
-              {isListening ? (
-                <>
-                  <MicOff className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">🔴 聽取中（點此完成）</span>
-                </>
-              ) : (
-                <>
-                  <Mic className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">🎤 用說的</span>
-                </>
-              )}
-            </button>
-
-            <select
-              aria-label="載入範例行程"
-              value=""
-              disabled={isGenerating}
-              onChange={(e) => {
-                if (e.target.value) {
-                  applyFullSentence(e.target.value);
-                }
-              }}
-              className="w-20 sm:w-24 rounded-xl border-2 border-stone-300 bg-stone-50 px-2 py-2 text-xs sm:text-sm font-extrabold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
-            >
-              <option value="">💡 範例</option>
-              {QUICK_DIALOG_PRESETS.map((preset, i) => (
-                <option key={i} value={preset.text}>
-                  {preset.badge}
-                </option>
-              ))}
-            </select>
-
-            {intentText && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenSettingsModal && (
+              <button
+                type="button"
+                onClick={onOpenSettingsModal}
+                title="管理自訂分類"
+                className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
+              >
+                <Settings className="h-3.5 w-3.5 text-stone-500 shrink-0" />
+                <span className="hidden sm:inline">分類設定</span>
+              </button>
+            )}
+            {(chatMessages.length > 0 || singlePick) && (
               <button
                 type="button"
                 onClick={() => {
-                  setIntentText('');
+                  setChatMessages([]);
+                  setSinglePick(null);
+                  setChatInput('');
                   setVoiceStatusMsg(null);
                 }}
-                title="清空輸入框"
-                className="inline-flex items-center gap-1 rounded-xl border-2 border-stone-300 bg-stone-50 px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-600 hover:bg-stone-100 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-stone-600 hover:bg-stone-50 cursor-pointer"
               >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>清空</span>
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>新話題</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* 步驟 1：最直覺的 3 個快選（去哪玩 ＋ 哪一天 ＋ 幾天／交通） */}
-        <div className="grid grid-cols-2 gap-2 min-w-0">
-          <label className="space-y-1 min-w-0">
-            <span className="block text-xs font-extrabold text-stone-600">
-              📍 去哪玩
-            </span>
-            <select
-              aria-label="選擇旅遊城市"
-              value={activeCity}
-              onChange={(e) => handleSelectCity(e.target.value)}
-              className="w-full min-w-0 truncate rounded-xl border-2 border-stone-300 bg-stone-50 px-2.5 py-2 text-sm sm:text-base font-extrabold text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none cursor-pointer"
-            >
-              {cityOptions.savedCities.length > 0 && (
-                <optgroup label="⭐ 已收藏地點的城市">
-                  {cityOptions.savedCities.map((c) => (
-                    <option key={c.city} value={c.city}>
-                      {c.city} ({c.count}間)
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {cityOptions.otherCities.length > 0 && (
-                <optgroup label="其他城市">
-                  {cityOptions.otherCities.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-          </label>
-
-          <label className="space-y-1 min-w-0">
-            <span className="block text-xs font-extrabold text-stone-600 truncate">
-              🗓️ 日期（{formatShortDateWithWeekday(trip.startDate)}）
-            </span>
-            <input
-              type="date"
-              value={trip.startDate || ''}
-              onChange={(e) => {
-                const nextDate = e.target.value || getLocalDateStr(1);
-                setTrip((prev) => ({
-                  ...prev,
-                  startDate: nextDate,
-                  days: prev.days.map((d, idx) => {
-                    const dateStr = addDaysToDateStr(nextDate, idx);
-                    return {
-                      ...d,
-                      dateStr,
-                      dayOfWeek: getDayOfWeekFromDateStr(dateStr),
-                    };
-                  }),
-                }));
-              }}
-              className="w-full min-w-0 rounded-xl border-2 border-stone-300 bg-stone-50 px-2 py-1.5 text-sm sm:text-base font-extrabold text-stone-900 focus:border-amber-600 focus:bg-white focus:outline-none"
-            />
-          </label>
-        </div>
-
-        {/* 天數快選 ＋ 交通方式（單點切換、完全免填字） */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-          {/* 玩幾天 */}
-          <div className="grid grid-cols-4 gap-1 rounded-xl border border-stone-200 bg-stone-100 p-1 min-w-0">
-            {[
-              { days: 1, label: '一日遊' },
-              { days: 2, label: '2天1夜' },
-              { days: 3, label: '3天2夜' },
-            ].map((opt) => (
-              <button
-                key={opt.days}
-                type="button"
-                onClick={() => updateTrip({ numDays: opt.days })}
-                className={`min-w-0 truncate rounded-lg py-1.5 px-1 text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
-                  trip.numDays === opt.days
-                    ? 'bg-stone-900 text-white shadow-2xs'
-                    : 'text-stone-600 hover:text-stone-900'
+        {/* Compact Conversation Feed */}
+        {chatMessages.length > 0 && (
+          <div className="space-y-2 max-h-44 overflow-y-auto rounded-2xl bg-white/80 border border-stone-200/80 p-2.5 sm:p-3">
+            {chatMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex ${
+                  msg.role === 'user' ? 'justify-end' : 'justify-start'
                 }`}
               >
-                {opt.label}
-              </button>
-            ))}
-
-            {trip.numDays > 3 ? (
-              <div className="flex items-center justify-between rounded-lg bg-stone-900 text-white px-1 py-1 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => updateTrip({ numDays: trip.numDays - 1 })}
-                  className="p-0.5 cursor-pointer"
-                  aria-label="減少天數"
+                <div
+                  className={`max-w-[90%] rounded-2xl px-3 py-2 text-xs sm:text-sm font-bold leading-relaxed break-words ${
+                    msg.role === 'user'
+                      ? 'bg-stone-900 text-white rounded-br-sm'
+                      : 'bg-teal-50 border border-teal-200 text-stone-800 rounded-bl-sm'
+                  }`}
                 >
-                  <Minus className="h-3 w-3" />
-                </button>
-                <span className="text-xs font-extrabold">{trip.numDays}天</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateTrip({ numDays: Math.min(7, trip.numDays + 1) })
-                  }
-                  className="p-0.5 cursor-pointer"
-                  aria-label="增加天數"
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
+                  {msg.text}
+                </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => updateTrip({ numDays: 4 })}
-                className="min-w-0 truncate rounded-lg py-1.5 px-1 text-xs sm:text-sm font-extrabold text-stone-600 hover:text-stone-900 cursor-pointer"
-              >
-                4天+
-              </button>
-            )}
-          </div>
-
-          {/* 交通工具 */}
-          <div className="grid grid-cols-3 gap-1 rounded-xl border border-stone-200 bg-stone-100 p-1 min-w-0">
-            {MODE_OPTIONS.map((m) => (
-              <button
-                key={m.mode}
-                type="button"
-                onClick={() => updateTrip({ travelMode: m.mode })}
-                className={`min-w-0 truncate rounded-lg py-1.5 px-1 text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
-                  trip.travelMode === m.mode
-                    ? 'bg-amber-600 text-white shadow-2xs'
-                    : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                {m.label}
-              </button>
             ))}
           </div>
-        </div>
+        )}
 
-        {/* 語音提示列 */}
+        {/* Voice status bar */}
         {voiceStatusMsg && (
           <div
             className={`rounded-2xl px-3.5 py-2 text-xs sm:text-sm font-extrabold flex flex-wrap items-center justify-between gap-2 ${
@@ -1235,94 +1450,369 @@ export function ItineraryPlannerView({
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
-                className="rounded-xl bg-rose-600 px-3 py-1 text-xs font-extrabold text-white shrink-0"
+                className="rounded-xl bg-rose-600 px-3 py-1 text-xs font-extrabold text-white shrink-0 cursor-pointer"
               >
-                說完了・開始排
+                說完了・送出
               </button>
             )}
           </div>
         )}
 
-        {/* 選填一句話願望框（支援「排整天行程」或「單間推薦」！） */}
-        <textarea
-          id="planner-large-dialog"
-          rows={2}
-          value={intentText}
-          onChange={(e) => handleIntentTextChange(e.target.value)}
-          placeholder="選填：想排行程（例：中午要在美觀園吃飯），或直接問單間推薦（例：推薦一間在嘉義的咖啡廳給我）！"
-          className={`w-full min-w-0 rounded-2xl border-2 p-3 text-sm sm:text-base font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none leading-snug transition-colors ${
-            isListening
-              ? 'border-rose-500 bg-rose-50/40'
-              : liveSingleIntent
-              ? 'border-teal-500 bg-teal-50/30 focus:border-teal-600 focus:bg-white'
-              : 'border-stone-200 bg-stone-50/70 focus:border-amber-600 focus:bg-white'
-          }`}
-        />
-
-        {/* 一鍵主按鈕（自動切換「單間推薦」或「順路排程」） */}
-        <button
-          id="btn-generate-itinerary"
-          type="button"
-          disabled={isGenerating}
-          onClick={() => {
-            setSessionSkippedIds([]);
-            generateAllDays(trip, intentText, []);
+        {/* Main Conversational Input Box + Mic + Send */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleChatSubmit(chatInput);
           }}
-          className={`w-full min-w-0 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-base sm:text-lg font-black text-white shadow-sm disabled:opacity-50 transition-all cursor-pointer ${
-            liveSingleIntent
-              ? 'bg-teal-600 hover:bg-teal-700'
-              : 'bg-amber-600 hover:bg-amber-700'
-          }`}
+          className="space-y-2"
         >
-          {isGenerating ? (
+          <textarea
+            id="planner-large-dialog"
+            rows={2}
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleChatSubmit(chatInput);
+              }
+            }}
+            placeholder={
+              singlePick
+                ? '繼續說，例如：「這間不好，再換一間」、「排除去過的地方」或問別的縣市...'
+                : hasActiveItinerary
+                ? '繼續對話調整，例如：「中午這間不好，再換一間」、「第二天晚餐改吃小吃」或輸入新行程...'
+                : '直接說想吃什麼或想去哪，例如：「推薦一間台南咖啡店」或「我要去高雄三天，中餐吃當地小吃，排除去過的地方」'
+            }
+            className={`w-full min-w-0 rounded-2xl border-2 p-3 text-sm sm:text-base font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none leading-snug transition-colors ${
+              isListening
+                ? 'border-rose-500 bg-rose-50/40'
+                : liveFollowUp
+                ? 'border-indigo-500 bg-indigo-50/20 focus:border-indigo-600 focus:bg-white'
+                : liveSingleIntent
+                ? 'border-teal-500 bg-teal-50/20 focus:border-teal-600 focus:bg-white'
+                : 'border-stone-300 bg-white focus:border-amber-500'
+            }`}
+          />
+
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              id="btn-voice-dictation"
+              type="button"
+              onClick={handleToggleVoiceInput}
+              className={`shrink-0 inline-flex items-center justify-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm font-black shadow-xs transition-all cursor-pointer bg-rose-600 text-white hover:bg-rose-700 ${
+                isListening ? 'animate-pulse ring-4 ring-rose-200' : ''
+              }`}
+            >
+              {isListening ? (
+                <>
+                  <MicOff className="h-4 w-4 shrink-0" />
+                  <span>停止</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="h-4 w-4 shrink-0" />
+                  <span>用說的</span>
+                </>
+              )}
+            </button>
+
+            <button
+              id="btn-generate-itinerary"
+              type="submit"
+              disabled={isGenerating || isLocating || !chatInput.trim()}
+              className={`flex-1 min-w-0 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm sm:text-base font-black text-white shadow-sm disabled:opacity-45 disabled:cursor-not-allowed transition-all cursor-pointer ${
+                liveFollowUp
+                  ? 'bg-indigo-600 hover:bg-indigo-700'
+                  : liveSingleIntent
+                  ? 'bg-teal-600 hover:bg-teal-700'
+                  : 'bg-amber-600 hover:bg-amber-700'
+              }`}
+            >
+              {isGenerating ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  <span className="truncate">
+                    正在安排第 {(generatingDay ?? 0) + 1} 天行程...
+                  </span>
+                </>
+              ) : isLocating ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  <span className="truncate">正在定位附近美食...</span>
+                </>
+              ) : liveFollowUp ? (
+                <>
+                  <Repeat className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {liveFollowUp.type === 'next_single_pick'
+                      ? '🎲 馬上幫您換一間'
+                      : liveFollowUp.type === 'swap_itinerary_stop'
+                      ? `🔄 換掉 Day ${liveFollowUp.dayIndex + 1} ${liveFollowUp.slotLabel}`
+                      : liveFollowUp.type === 'remove_itinerary_stop'
+                      ? `🗑️ 移除 Day ${liveFollowUp.dayIndex + 1} ${liveFollowUp.slotLabel}`
+                      : liveFollowUp.type === 'replan_with_modifier'
+                      ? `✨ ${liveFollowUp.label}`
+                      : '✨ 套用篩選'}
+                  </span>
+                </>
+              ) : liveSingleIntent ? (
+                <>
+                  <Sparkles className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    ✨ 推薦 1 間「
+                    {liveSingleIntent.cityQuery ||
+                      (liveSingleIntent.wantsNearby ? '附近' : activeCity)}
+                    ・{liveSingleIntent.keywordLabel}」
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Send className="h-4 w-4 shrink-0" />
+                  <span className="truncate">送出（自動幫你找店或排行程）</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+
+        {/* Context-Aware 1-Tap Quick Chips */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {singlePick ? (
             <>
-              <Loader2 className="h-5 w-5 animate-spin shrink-0" />
-              <span className="truncate">
-                正在安排第 {(generatingDay ?? 0) + 1} 天順路行程...
-              </span>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit('這間不好，再換一間')}
+                className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-extrabold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                🎲 這間不好，再換一間
+              </button>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit('排除去過的地方')}
+                className="rounded-full border border-stone-300 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              >
+                🚫 只要沒去過的
+              </button>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit('現在附近想吃什麼')}
+                className="inline-flex items-center gap-1 rounded-full border border-teal-300 bg-teal-50 px-3 py-1 text-xs font-extrabold text-teal-800 hover:bg-teal-100 cursor-pointer"
+              >
+                <LocateFixed className="h-3 w-3" />
+                附近吃什麼
+              </button>
             </>
-          ) : liveSingleIntent ? (
+          ) : hasActiveItinerary ? (
             <>
-              <Sparkles className="h-5 w-5 shrink-0" />
-              <span className="truncate">
-                ✨ 推薦 1 間「{liveSingleIntent.cityQuery || activeCity}・
-                {liveSingleIntent.keywordLabel}」
-              </span>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit('中午這間不好，再換一間')}
+                className="rounded-full border border-indigo-300 bg-indigo-50 px-3 py-1 text-xs font-extrabold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
+              >
+                🔄 中午這間不好，再換一間
+              </button>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit('下午茶換一間')}
+                className="rounded-full border border-indigo-200 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              >
+                🔄 下午茶換一間
+              </button>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit('排除去過的地方')}
+                className="rounded-full border border-stone-300 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              >
+                🚫 排除去過的地方
+              </button>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit('現在附近想吃什麼')}
+                className="inline-flex items-center gap-1 rounded-full border border-teal-300 bg-teal-50 px-3 py-1 text-xs font-extrabold text-teal-800 hover:bg-teal-100 cursor-pointer"
+              >
+                <Dices className="h-3 w-3" />
+                隨便抽一間吃的
+              </button>
             </>
           ) : (
-            <>
-              <Sparkles className="h-5 w-5 shrink-0" />
-              <span className="truncate">
-                ✨{' '}
-                {isMultiDay
-                  ? `一鍵排出 ${activeCity} ${nightsLabel(trip.numDays)}行程`
-                  : `一鍵排 ${activeCity} 順路行程`}
-              </span>
-            </>
+            STARTER_CHIPS.map((chip, idx) => (
+              <button
+                key={idx}
+                type="button"
+                disabled={isGenerating}
+                onClick={() => handleChatSubmit(chip.text)}
+                className="rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-extrabold text-stone-700 hover:border-teal-400 hover:bg-teal-50/50 transition-colors cursor-pointer"
+              >
+                {chip.label}
+              </button>
+            ))
           )}
-        </button>
+        </div>
 
-        {/* 選填進階設定（預設完全收合，有要設飯店／高鐵火車時間才打開！） */}
-        <div className="pt-1 border-t border-stone-100">
+        {/* Optional Collapsible Manual Controls (collapsed by default!) */}
+        <div className="pt-1 border-t border-stone-200/70">
           <button
             type="button"
             onClick={() => setShowAdvancedOptions((v) => !v)}
-            className="w-full flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-xs sm:text-sm font-bold text-stone-500 hover:bg-stone-50 hover:text-stone-800 cursor-pointer min-w-0"
+            className="w-full flex items-center justify-between gap-2 rounded-xl px-2 py-1 text-xs font-bold text-stone-500 hover:bg-white/80 hover:text-stone-800 cursor-pointer min-w-0"
           >
             <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
               <Settings2 className="h-3.5 w-3.5 text-stone-400 shrink-0" />
               <span className="truncate">
-                選填進階：指定出發時間、高鐵／火車或住宿飯店
-                {hasAdvancedConfigured && !showAdvancedOptions ? '（已設定）' : ''}
+                手動微調：{activeCity}・{formatShortDateWithWeekday(trip.startDate)}・
+                {nightsLabel(trip.numDays)}
+                {hasAdvancedConfigured && !showAdvancedOptions ? '（含進階）' : ''}
               </span>
             </span>
-            <span className="shrink-0 text-amber-700 font-extrabold">
+            <span className="shrink-0 text-teal-700 font-extrabold">
               {showAdvancedOptions ? '收起 ▲' : '展開 ▼'}
             </span>
           </button>
 
           {showAdvancedOptions && (
             <div className="mt-2.5 rounded-2xl bg-stone-50 border border-stone-200 p-3 space-y-3 min-w-0">
+              {/* 城市 ＋ 日期 */}
+              <div className="grid grid-cols-2 gap-2 min-w-0">
+                <label className="space-y-1 min-w-0">
+                  <span className="block text-xs font-extrabold text-stone-600">
+                    📍 城市
+                  </span>
+                  <select
+                    aria-label="選擇旅遊城市"
+                    value={activeCity}
+                    onChange={(e) => handleSelectCity(e.target.value)}
+                    className="w-full min-w-0 truncate rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-extrabold text-stone-900"
+                  >
+                    {cityOptions.savedCities.length > 0 && (
+                      <optgroup label="⭐ 已收藏地點的城市">
+                        {cityOptions.savedCities.map((c) => (
+                          <option key={c.city} value={c.city}>
+                            {c.city} ({c.count}間)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {cityOptions.otherCities.length > 0 && (
+                      <optgroup label="其他城市">
+                        {cityOptions.otherCities.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </label>
+
+                <label className="space-y-1 min-w-0">
+                  <span className="block text-xs font-extrabold text-stone-600 truncate">
+                    🗓️ 日期（{formatShortDateWithWeekday(trip.startDate)}）
+                  </span>
+                  <input
+                    type="date"
+                    value={trip.startDate || ''}
+                    onChange={(e) => {
+                      const nextDate = e.target.value || getLocalDateStr(1);
+                      setTrip((prev) => ({
+                        ...prev,
+                        startDate: nextDate,
+                        days: prev.days.map((d, idx) => {
+                          const dateStr = addDaysToDateStr(nextDate, idx);
+                          return {
+                            ...d,
+                            dateStr,
+                            dayOfWeek: getDayOfWeekFromDateStr(dateStr),
+                          };
+                        }),
+                      }));
+                    }}
+                    className="w-full min-w-0 rounded-xl border border-stone-300 bg-white px-2 py-1.5 text-xs sm:text-sm font-extrabold text-stone-900"
+                  />
+                </label>
+              </div>
+
+              {/* 天數 ＋ 交通 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                <div className="grid grid-cols-4 gap-1 rounded-xl border border-stone-200 bg-white p-1 min-w-0">
+                  {[
+                    { days: 1, label: '一日遊' },
+                    { days: 2, label: '2天1夜' },
+                    { days: 3, label: '3天2夜' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      onClick={() => updateTrip({ numDays: opt.days })}
+                      className={`min-w-0 truncate rounded-lg py-1.5 px-1 text-xs font-extrabold cursor-pointer ${
+                        trip.numDays === opt.days
+                          ? 'bg-stone-900 text-white'
+                          : 'text-stone-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  {trip.numDays > 3 ? (
+                    <div className="flex items-center justify-between rounded-lg bg-stone-900 text-white px-1 py-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => updateTrip({ numDays: trip.numDays - 1 })}
+                        className="p-0.5 cursor-pointer"
+                        aria-label="減少天數"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="text-xs font-extrabold">
+                        {trip.numDays}天
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateTrip({ numDays: Math.min(7, trip.numDays + 1) })
+                        }
+                        className="p-0.5 cursor-pointer"
+                        aria-label="增加天數"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => updateTrip({ numDays: 4 })}
+                      className="min-w-0 truncate rounded-lg py-1.5 px-1 text-xs font-extrabold text-stone-600 cursor-pointer"
+                    >
+                      4天+
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 rounded-xl border border-stone-200 bg-white p-1 min-w-0">
+                  {MODE_OPTIONS.map((m) => (
+                    <button
+                      key={m.mode}
+                      type="button"
+                      onClick={() => updateTrip({ travelMode: m.mode })}
+                      className={`min-w-0 truncate rounded-lg py-1.5 px-1 text-xs font-extrabold cursor-pointer ${
+                        trip.travelMode === m.mode
+                          ? 'bg-amber-600 text-white'
+                          : 'text-stone-600'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* 出發車站與時間 */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <label className="space-y-1 min-w-0">
@@ -1358,6 +1848,23 @@ export function ItineraryPlannerView({
                     className="w-full min-w-0 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-sm font-extrabold text-stone-900"
                   />
                 </label>
+              </div>
+
+              {/* 套用手動微調重排 */}
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => {
+                    setSessionSkippedIds([]);
+                    generateAllDays(trip, intentText, []);
+                    setShowAdvancedOptions(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-black text-white hover:bg-amber-700 cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  套用設定並重排 {activeCity} {nightsLabel(trip.numDays)}
+                </button>
               </div>
 
               {/* 多日或回飯店選項 */}
@@ -2025,6 +2532,68 @@ export function ItineraryPlannerView({
               )}
             </div>
           </div>
+
+          {/* Bottom Quick Follow-Up Bar right under the timeline */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleChatSubmit(chatInput);
+            }}
+            className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/50 p-3 space-y-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-xs font-black text-indigo-950">
+                💬 行程有哪一站想換？直接接著說：
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => handleChatSubmit('中午這間不好，再換一間')}
+                  className="rounded-full bg-white border border-indigo-300 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
+                >
+                  🔄 中午換一間
+                </button>
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => handleChatSubmit('下午茶換一間')}
+                  className="rounded-full bg-white border border-indigo-200 px-2.5 py-0.5 text-[11px] font-extrabold text-stone-700 hover:bg-indigo-50 cursor-pointer"
+                >
+                  🔄 下午茶換一間
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="例如：「中午這間不好，再換一間」、「第2站換成小吃」..."
+                className="flex-1 min-w-0 rounded-xl border-2 border-indigo-200 bg-white px-3 py-2 text-xs sm:text-sm font-bold text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleToggleVoiceInput}
+                title="語音輸入"
+                className="shrink-0 rounded-xl bg-rose-600 p-2 text-white hover:bg-rose-700 cursor-pointer"
+              >
+                {isListening ? (
+                  <MicOff className="h-4 w-4" />
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="submit"
+                disabled={isGenerating || !chatInput.trim()}
+                className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs sm:text-sm font-black text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>送出</span>
+              </button>
+            </div>
+          </form>
         </section>
       )}
     </div>

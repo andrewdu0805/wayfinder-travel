@@ -1,5 +1,7 @@
 import { ALL_CITY_CENTERS } from '@/lib/trip-planner';
 import { getWeekdayHoursSummary, isPlaceClosedAllDay } from '@/lib/opening-hours';
+import { calculateDistanceMeters } from '@/lib/geo-utils';
+import { buildCategoryMatchKeywords } from '@/lib/custom-category-matcher';
 import { CategoryConfig, SavedPlace } from '@/types/place';
 
 export interface SingleRecommendIntent {
@@ -8,8 +10,12 @@ export interface SingleRecommendIntent {
   matchedCities: string[];        // e.g. ['嘉義市', '嘉義縣']
   districtQuery: string | null;   // e.g. '東區'
   targetSubCategory: string | null;
+  isCustomSubCategory: boolean;
   keywordLabel: string;           // e.g. '咖啡廳', '牛肉湯', '酒吧'
   keywordRegex: RegExp | null;
+  excludeVisited: boolean;
+  wantsNearby: boolean;
+  diningOnly: boolean;
 }
 
 export interface SingleRecommendResult {
@@ -20,10 +26,10 @@ export interface SingleRecommendResult {
 }
 
 const SINGLE_RECOMMEND_TRIGGER =
-  /推薦|介紹|找一間|找一家|找個|挑一間|挑一家|給我一間|給我一家|來一間|來一家|哪裡有|哪裡吃|有沒有.*(?:推薦|好喝|好吃|好玩|店|廳|館|吧|咖啡|茶|小吃|餐廳|甜點|冰|麵|飯|湯)/;
+  /推薦|介紹|找一間|找一家|找個|挑一間|挑一家|給我一間|給我一家|來一間|來一家|哪裡有|哪裡吃|現在想吃|附近想吃|附近吃什麼|附近有什麼|想吃什麼|隨便抽|幫我抽|抽一間|抽一家|想喝|想吃|有沒有.*(?:推薦|好喝|好吃|好玩|店|廳|館|吧|咖啡|茶|小吃|餐廳|甜點|冰|麵|飯|湯)/;
 
 const MULTI_STOP_ITINERARY_TRIGGER =
-  /一日遊|一日行程|半日遊|半日行程|\d+\s*天|[一二兩三四五六七]\s*天|幾天|過夜|住一晚|住.*(?:飯店|酒店|民宿|商旅)|順路排|安排.*(?:行程|旅)|幫我排.*行程/;
+  /一日遊|一日行程|半日遊|半日行程|\d+\s*天|[一二兩三四五六七]\s*天|幾天|過夜|住一晚|住.*(?:飯店|酒店|民宿|商旅)|順路排|安排.*(?:行程|旅)|幫我排.*行程|其他行程/;
 
 const SPECIFIC_KEYWORD_RULES: Array<{
   trigger: RegExp;
@@ -157,6 +163,19 @@ const SHORT_CITY_GROUPS: Array<{ short: string; cities: string[] }> = [
   { short: '沖繩', cities: ['沖繩縣'] },
 ];
 
+const DEFAULT_SUB_SET = new Set([
+  'meal',
+  'street_food',
+  'snack_dessert',
+  'souvenir',
+  'bar',
+  'museum',
+  'landmark',
+  'amusement_park',
+  'trail',
+  'other',
+]);
+
 export function detectSingleRecommendQuery(
   rawText: string,
   categoryConfigs: CategoryConfig[]
@@ -194,18 +213,43 @@ export function detectSingleRecommendQuery(
       ? distMatch[1]
       : null;
 
-  // 3. Match user's custom or default categoryConfigs first (e.g. custom "飲料店" or "在地小吃")
+  const excludeVisited = /排除去過|不要去過|沒去過|未訪|只排沒去|別排去過/.test(
+    clean
+  );
+  const wantsNearby =
+    matchedCities.length === 0 && /附近|現在|身邊|周圍|這邊|這裡/.test(clean);
+  const diningOnly = /吃|喝|美食|餐廳|小吃|咖啡|甜點|飲料|酒|麵|飯|湯|鍋|冰/.test(
+    clean
+  );
+
+  // 3. Match user's custom or default categoryConfigs first (including synonym match for custom categories!)
   let targetSubCategory: string | null = null;
-  let keywordLabel = '精選地點';
+  let isCustomSubCategory = false;
+  let keywordLabel = diningOnly ? '美食推薦' : '精選地點';
   let keywordRegex: RegExp | null = null;
 
-  for (const cfg of categoryConfigs) {
+  // Prefer user's custom subcategories first
+  const sortedConfigs = [...categoryConfigs].sort((a, b) => {
+    const aCustom = !DEFAULT_SUB_SET.has(a.sub_category) ? 0 : 1;
+    const bCustom = !DEFAULT_SUB_SET.has(b.sub_category) ? 0 : 1;
+    return aCustom - bCustom;
+  });
+
+  for (const cfg of sortedConfigs) {
+    const isCustom = !DEFAULT_SUB_SET.has(cfg.sub_category);
     const subParts = (cfg.sub_label || '')
       .split(/[／/、\s]+/)
       .map((s) => s.trim())
       .filter((s) => s.length >= 2);
-    if (subParts.some((part) => clean.includes(part))) {
+    const directHit = subParts.some((part) => clean.includes(part));
+    const customSynHit =
+      isCustom &&
+      buildCategoryMatchKeywords(cfg).some(
+        (kw) => kw.length >= 2 && clean.toLowerCase().includes(kw.toLowerCase())
+      );
+    if (directHit || customSynHit) {
       targetSubCategory = cfg.sub_category;
+      isCustomSubCategory = isCustom;
       keywordLabel = cfg.sub_label;
       break;
     }
@@ -214,7 +258,9 @@ export function detectSingleRecommendQuery(
   // 4. Match specific keyword rules (e.g. "咖啡廳", "牛肉湯", "拉麵", "酒吧")
   for (const rule of SPECIFIC_KEYWORD_RULES) {
     if (rule.trigger.test(clean)) {
-      keywordLabel = rule.label;
+      if (!isCustomSubCategory) {
+        keywordLabel = rule.label;
+      }
       keywordRegex = rule.matchRegex;
       if (!targetSubCategory) {
         targetSubCategory = rule.fallbackSubCategory;
@@ -229,8 +275,12 @@ export function detectSingleRecommendQuery(
     matchedCities,
     districtQuery,
     targetSubCategory,
+    isCustomSubCategory,
     keywordLabel,
     keywordRegex,
+    excludeVisited,
+    wantsNearby,
+    diningOnly,
   };
 }
 
@@ -239,7 +289,8 @@ export function findSingleRecommendations(
   places: SavedPlace[],
   categoryConfigs: CategoryConfig[],
   fallbackCity: string,
-  dayOfWeek?: number | null
+  dayOfWeek?: number | null,
+  userCoords?: { lat: number; lng: number } | null
 ): SingleRecommendResult | null {
   const intent = detectSingleRecommendQuery(rawText, categoryConfigs);
   if (!intent) return null;
@@ -250,6 +301,9 @@ export function findSingleRecommendations(
 
   const eligible = places.filter((p) => {
     if (p.visit_status === 'visited_skip') return false;
+    if (intent.excludeVisited && p.visit_status === 'visited_revisit') {
+      return false;
+    }
     if (
       p.business_status === 'CLOSED_PERMANENTLY' ||
       p.business_status === 'CLOSED_TEMPORARILY'
@@ -258,6 +312,14 @@ export function findSingleRecommendations(
     }
     if (!targetCities.includes(p.city)) return false;
     if (intent.districtQuery && p.district !== intent.districtQuery) {
+      return false;
+    }
+    if (
+      intent.diningOnly &&
+      !intent.targetSubCategory &&
+      !intent.keywordRegex &&
+      p.primary_category !== 'restaurant'
+    ) {
       return false;
     }
     return true;
@@ -271,11 +333,27 @@ export function findSingleRecommendations(
         const bClosed = isPlaceClosedAllDay(b.opening_hours_json, dayOfWeek);
         if (aClosed !== bClosed) return aClosed ? 1 : -1;
       }
-      // 2. Prefer primary city in multi-city group (e.g. 嘉義市 ahead of 嘉義縣, 台北市 ahead of 新北市)
+      // 2. If GPS coords are provided for a nearby query, sort closest first
+      if (intent.wantsNearby && userCoords) {
+        const da = calculateDistanceMeters(
+          userCoords.lat,
+          userCoords.lng,
+          a.latitude,
+          a.longitude
+        );
+        const db = calculateDistanceMeters(
+          userCoords.lat,
+          userCoords.lng,
+          b.latitude,
+          b.longitude
+        );
+        if (Math.abs(da - db) > 250) return da - db;
+      }
+      // 3. Prefer primary city in multi-city group
       const aCityIdx = targetCities.indexOf(a.city);
       const bCityIdx = targetCities.indexOf(b.city);
       if (aCityIdx !== bCityIdx) return aCityIdx - bCityIdx;
-      // 3. Higher rating first
+      // 4. Higher rating first
       return (b.rating ?? 4.3) - (a.rating ?? 4.3);
     });
 
@@ -288,7 +366,7 @@ export function findSingleRecommendations(
     });
   }
 
-  // Pass 2: Exact sub_category match (e.g. custom "飲料店" or "snack_dessert" or "street_food")
+  // Pass 2: Exact sub_category match (e.g. custom "咖啡廳" / "飲料店" or "street_food")
   const subCatMatches = intent.targetSubCategory
     ? eligible.filter((p) => p.sub_category === intent.targetSubCategory)
     : [];
@@ -296,7 +374,18 @@ export function findSingleRecommendations(
   let candidates: SavedPlace[] = [];
   let usedFallbackCategory = false;
 
-  if (strictMatches.length > 0) {
+  if (intent.isCustomSubCategory && subCatMatches.length > 0) {
+    // Union custom subcategory places + strict keyword hits (custom places first!)
+    const seen = new Set<string>();
+    const combined: SavedPlace[] = [];
+    for (const p of [...sortPlaces(subCatMatches), ...sortPlaces(strictMatches)]) {
+      if (!seen.has(p.id)) {
+        seen.add(p.id);
+        combined.push(p);
+      }
+    }
+    candidates = combined;
+  } else if (strictMatches.length > 0) {
     candidates = sortPlaces(strictMatches);
   } else if (subCatMatches.length > 0) {
     candidates = sortPlaces(subCatMatches);
@@ -322,3 +411,4 @@ export function formatSingleRecommendHours(
   const summary = getWeekdayHoursSummary(place.opening_hours_json, dayOfWeek);
   return { text: summary.text, isClosed: summary.isClosed };
 }
+
