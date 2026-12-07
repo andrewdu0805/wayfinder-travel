@@ -592,15 +592,44 @@ export function EatNowWidget({
         </div>
       </div>
 
-      {/* Unified Dining Category Dropdown (1:1 with 地點清單 categoryConfigs!) */}
-      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          <label
-            htmlFor="select-eat-now-craving"
-            className="text-xs sm:text-sm font-black text-stone-700 whitespace-nowrap shrink-0"
+      {/* Unified Filter & Action Bar: 縣市 → 行政區 → 想吃分類 → 隨機抽一間 */}
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+          <select
+            aria-label="選擇目前縣市"
+            value={city}
+            onChange={(e) => {
+              setManualCity(e.target.value);
+              setManualDistrict('ALL');
+              setPickedId(null);
+            }}
+            className="sm:col-span-3 min-w-0 rounded-xl border-2 border-teal-200 bg-white px-2.5 py-2 text-xs sm:text-sm font-black text-stone-800 focus:border-teal-600 focus:outline-none cursor-pointer shadow-2xs"
           >
-            想吃分類
-          </label>
+            {availableCities.map((c) => (
+              <option key={c} value={c}>
+                📍 {c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="選擇目前行政區"
+            value={district}
+            onChange={(e) => {
+              if (manualCity === null) setManualCity(city);
+              setManualDistrict(e.target.value);
+              setPickedId(null);
+            }}
+            className="sm:col-span-3 min-w-0 rounded-xl border-2 border-teal-200 bg-white px-2.5 py-2 text-xs sm:text-sm font-black text-stone-800 focus:border-teal-600 focus:outline-none cursor-pointer shadow-2xs"
+          >
+            <option value="ALL">全部行政區</option>
+            {availableDistricts.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+
           <select
             id="select-eat-now-craving"
             aria-label="選擇想吃的飲食分類"
@@ -610,7 +639,7 @@ export function EatNowWidget({
               setPickedId(null);
               setIsOpen(true);
             }}
-            className="flex-1 min-w-0 rounded-xl border-2 border-amber-300 bg-white px-3 py-2 text-sm sm:text-base font-black text-stone-900 focus:border-amber-500 focus:outline-none cursor-pointer shadow-2xs"
+            className="col-span-2 sm:col-span-4 min-w-0 rounded-xl border-2 border-amber-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-black text-stone-900 focus:border-amber-500 focus:outline-none cursor-pointer shadow-2xs"
           >
             {cravingOptions.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -618,106 +647,51 @@ export function EatNowWidget({
               </option>
             ))}
           </select>
-        </div>
 
-        {(exactMatches.length > 0 || nearbyMatches.length > 0) && (
           <button
             type="button"
+            disabled={exactMatches.length === 0 && nearbyMatches.length === 0}
             onClick={() => {
               setIsOpen(true);
               handleRandomPick();
             }}
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs sm:text-sm font-black text-white hover:bg-amber-600 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+            className="col-span-2 sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs sm:text-sm font-black text-white hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shadow-xs whitespace-nowrap"
           >
             <Dices className="h-4 w-4 shrink-0" />
             <span>隨機抽一間</span>
           </button>
+        </div>
+
+        {locateMessage && (
+          <p className="text-xs font-bold text-teal-800">{locateMessage}</p>
         )}
       </div>
 
       {/* Expanded Results Panel */}
       {isOpen && (
         <div className="space-y-3 pt-2 border-t border-teal-200/70">
-          {/* District selector + Random Pick */}
+          {/* Quick Google Maps fallback link */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="選擇目前縣市"
-                value={city}
-                onChange={(e) => {
-                  setManualCity(e.target.value);
-                  setManualDistrict('ALL');
-                  setPickedId(null);
-                }}
-                className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs sm:text-sm font-extrabold text-stone-800 focus:border-teal-600 focus:outline-none cursor-pointer"
-              >
-                {availableCities.map((c) => (
-                  <option key={c} value={c}>
-                    📍 {c}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                aria-label="選擇目前行政區"
-                value={district}
-                onChange={(e) => {
-                  if (manualCity === null) setManualCity(city);
-                  setManualDistrict(e.target.value);
-                  setPickedId(null);
-                }}
-                className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs sm:text-sm font-extrabold text-stone-800 focus:border-teal-600 focus:outline-none cursor-pointer"
-              >
-                <option value="ALL">全部行政區</option>
-                {availableDistricts.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-
-              {locateMessage && (
-                <span className="text-xs font-bold text-teal-800">
-                  {locateMessage}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {(exactMatches.length > 0 || nearbyMatches.length > 0) && (
-                <button
-                  type="button"
-                  onClick={handleRandomPick}
-                  className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer"
-                >
-                  <Dices className="h-3.5 w-3.5 text-amber-600" />
-                  <span>隨機幫我挑一間</span>
-                </button>
-              )}
-
-              <a
-                href={gmapsDirectSearchUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 transition-colors"
-              >
-                <span>在 Google Maps 找更多</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
+            <p className="text-xs font-extrabold text-teal-900">
+              {exactMatches.length > 0
+                ? `✨ ${city}${district !== 'ALL' ? `・${district}` : ''} 找到 ${exactMatches.length} 間「${activeCravingObj.label}」收藏店家：`
+                : `📍 ${city}${district !== 'ALL' ? `・${district}` : ''}・「${activeCravingObj.label}」`}
+            </p>
+            <a
+              href={gmapsDirectSearchUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-extrabold text-stone-700 hover:bg-stone-50 transition-colors"
+            >
+              <span>在 Google Maps 找更多</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
           </div>
 
           {/* Exact District Matches */}
           {exactMatches.length > 0 ? (
-            <div className="space-y-2">
-              <p className="text-xs font-extrabold text-teal-900">
-                ✨ {city}
-                {district !== 'ALL' ? `・${district}` : ''} 找到{' '}
-                {exactMatches.length} 間「{activeCravingObj.label}」收藏店家：
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {exactMatches.map((p) => renderPlaceRow(p, false))}
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {exactMatches.map((p) => renderPlaceRow(p, false))}
             </div>
           ) : (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white/80 p-4 text-center space-y-2">
