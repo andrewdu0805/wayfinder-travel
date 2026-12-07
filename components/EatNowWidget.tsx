@@ -592,39 +592,47 @@ export function EatNowWidget({
         </div>
       </div>
 
-      {/* Unified Dining Category Pills (1:1 with 地點清單 categoryConfigs!) */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
-        {cravingOptions.map((opt) => {
-          const isSelected = effectiveCraving === opt.id && isOpen;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => {
-                setCraving(opt.id);
-                setPickedId(null);
-                setIsOpen(true);
-              }}
-              className={`min-w-0 overflow-hidden rounded-2xl border-2 px-1.5 sm:px-2.5 py-2 text-center transition-all cursor-pointer ${
-                isSelected
-                  ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
-                  : 'border-stone-200 bg-white text-stone-800 hover:border-amber-400 hover:bg-amber-50/40'
-              }`}
-            >
-              <div className="text-base sm:text-lg leading-none mb-1">{opt.emoji}</div>
-              <div className="text-xs sm:text-sm font-black leading-tight truncate">
-                {opt.label}
-              </div>
-              <div
-                className={`text-[10px] font-bold mt-0.5 truncate ${
-                  isSelected ? 'text-amber-100' : 'text-stone-400'
-                }`}
-              >
-                {opt.subLabel}
-              </div>
-            </button>
-          );
-        })}
+      {/* Unified Dining Category Dropdown (1:1 with 地點清單 categoryConfigs!) */}
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          <label
+            htmlFor="select-eat-now-craving"
+            className="text-xs sm:text-sm font-black text-stone-700 whitespace-nowrap shrink-0"
+          >
+            想吃分類
+          </label>
+          <select
+            id="select-eat-now-craving"
+            aria-label="選擇想吃的飲食分類"
+            value={effectiveCraving}
+            onChange={(e) => {
+              setCraving(e.target.value);
+              setPickedId(null);
+              setIsOpen(true);
+            }}
+            className="flex-1 min-w-0 rounded-xl border-2 border-amber-300 bg-white px-3 py-2 text-sm sm:text-base font-black text-stone-900 focus:border-amber-500 focus:outline-none cursor-pointer shadow-2xs"
+          >
+            {cravingOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.emoji} {opt.label}（{opt.subLabel}）
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {(exactMatches.length > 0 || nearbyMatches.length > 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsOpen(true);
+              handleRandomPick();
+            }}
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs sm:text-sm font-black text-white hover:bg-amber-600 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+          >
+            <Dices className="h-4 w-4 shrink-0" />
+            <span>隨機抽一間</span>
+          </button>
+        )}
       </div>
 
       {/* Expanded Results Panel */}
