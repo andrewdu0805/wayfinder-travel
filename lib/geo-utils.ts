@@ -1359,12 +1359,37 @@ export const DISTRICT_CENTROIDS: Array<{
   { city: '彰化縣', district: '彰化市', lat: 24.081, lng: 120.538 },
   { city: '彰化縣', district: '鹿港鎮', lat: 24.056, lng: 120.435 },
   { city: '彰化縣', district: '員林市', lat: 23.959, lng: 120.574 },
+  { city: '彰化縣', district: '溪湖鎮', lat: 23.962, lng: 120.479 },
+  { city: '彰化縣', district: '北斗鎮', lat: 23.873, lng: 120.525 },
+  { city: '彰化縣', district: '田中鎮', lat: 23.861, lng: 120.586 },
+  { city: '南投縣', district: '南投市', lat: 23.916, lng: 120.687 },
+  { city: '南投縣', district: '草屯鎮', lat: 23.978, lng: 120.684 },
   { city: '南投縣', district: '埔里鎮', lat: 23.966, lng: 120.969 },
+  { city: '南投縣', district: '竹山鎮', lat: 23.756, lng: 120.683 },
+  { city: '南投縣', district: '集集鎮', lat: 23.828, lng: 120.785 },
   { city: '南投縣', district: '魚池鄉', lat: 23.865, lng: 120.915 }, // 日月潭
+  { city: '南投縣', district: '鹿谷鄉', lat: 23.745, lng: 120.752 }, // 溪頭
   { city: '南投縣', district: '仁愛鄉', lat: 24.043, lng: 121.157 }, // 清境
   { city: '雲林縣', district: '斗六市', lat: 23.709, lng: 120.543 },
+  { city: '雲林縣', district: '虎尾鎮', lat: 23.708, lng: 120.431 },
+  { city: '雲林縣', district: '斗南鎮', lat: 23.679, lng: 120.479 },
+  { city: '雲林縣', district: '西螺鎮', lat: 23.800, lng: 120.466 },
+  { city: '雲林縣', district: '北港鎮', lat: 23.568, lng: 120.303 }, // 北港朝天宮
+  { city: '雲林縣', district: '古坑鄉', lat: 23.643, lng: 120.562 },
+  { city: '雲林縣', district: '土庫鎮', lat: 23.677, lng: 120.392 },
+  { city: '雲林縣', district: '麥寮鄉', lat: 23.749, lng: 120.252 },
+  { city: '雲林縣', district: '口湖鄉', lat: 23.588, lng: 120.185 },
   { city: '嘉義市', district: '東區', lat: 23.481, lng: 120.453 },
   { city: '嘉義市', district: '西區', lat: 23.479, lng: 120.441 },
+  { city: '嘉義縣', district: '民雄鄉', lat: 23.555, lng: 120.428 },
+  { city: '嘉義縣', district: '新港鄉', lat: 23.556, lng: 120.347 },
+  { city: '嘉義縣', district: '太保市', lat: 23.459, lng: 120.333 },
+  { city: '嘉義縣', district: '朴子市', lat: 23.465, lng: 120.247 },
+  { city: '嘉義縣', district: '梅山鄉', lat: 23.584, lng: 120.556 },
+  { city: '嘉義縣', district: '竹崎鄉', lat: 23.523, lng: 120.551 },
+  { city: '嘉義縣', district: '番路鄉', lat: 23.465, lng: 120.555 },
+  { city: '嘉義縣', district: '布袋鎮', lat: 23.379, lng: 120.167 },
+  { city: '嘉義縣', district: '東石鄉', lat: 23.459, lng: 120.154 },
   { city: '嘉義縣', district: '阿里山鄉', lat: 23.511, lng: 120.803 },
   // 屏東/宜蘭/花蓮/台東/澎湖
   { city: '屏東縣', district: '屏東市', lat: 22.676, lng: 120.488 },
@@ -1608,10 +1633,10 @@ export function extractRegionFromAddress(
         }
       }
 
-      // Border precision: District centroids are single points while real Taiwan districts are
-      // irregular polygons (e.g. 三民區 vs 鼓山區 along Love River, 苓雅區 vs 前金區 at Harbor).
-      // If the input text contains an EXPLICIT official City+District or 3-digit postal code
-      // belonging to the SAME city as the coordinates, ALWAYS trust that official district!
+      // Border precision: District centroids are single points while real Taiwan counties/districts
+      // have irregular borders (e.g. 北港鎮 in 雲林縣 right across 北港溪 from 嘉義縣新港鄉).
+      // If the input text contains an EXPLICIT official City+District or 3-digit postal code,
+      // ALWAYS trust that official city and district!
       const explicitCityDistMatch = clean.match(
         /(台北市|臺北市|新北市|桃園市|台中市|臺中市|台南市|臺南市|高雄市|基隆市|新竹市|新竹縣|苗栗縣|彰化縣|南投縣|雲林縣|嘉義市|嘉義縣|屏東縣|宜蘭縣|花蓮縣|台東縣|臺東縣|澎湖縣|金門縣)\s*([^\d\s,，。、]{1,3}?[區市鎮鄉])/
       );
@@ -1619,7 +1644,8 @@ export function extractRegionFromAddress(
         const expCity = explicitCityDistMatch[1].replace('臺', '台');
         const expDist = explicitCityDistMatch[2];
         const validDistricts = ALL_TAIWAN_CITY_DISTRICTS[expCity] || [];
-        if (expCity === nearestCity && validDistricts.includes(expDist)) {
+        if (validDistricts.includes(expDist)) {
+          nearestCity = expCity;
           nearestDist = expDist;
         }
       } else {
@@ -1628,9 +1654,8 @@ export function extractRegionFromAddress(
         );
         if (zipMatch && TAIWAN_ZIP_TO_REGION[zipMatch[1]]) {
           const zipRegion = TAIWAN_ZIP_TO_REGION[zipMatch[1]];
-          if (zipRegion.city === nearestCity) {
-            nearestDist = zipRegion.district;
-          }
+          nearestCity = zipRegion.city;
+          nearestDist = zipRegion.district;
         }
       }
 

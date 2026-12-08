@@ -2466,17 +2466,58 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
           return p;
         }
         totalChecked += 1;
+        let current = p;
+        const changes: string[] = [];
+
+        // 1. Re-verify Taiwan city/district from address + coordinates (fixes border towns like 北港鎮 -> 雲林縣)
+        if (
+          (current.country === '台灣' || !current.country) &&
+          typeof current.latitude === 'number' &&
+          typeof current.longitude === 'number' &&
+          current.latitude >= 21.5 &&
+          current.latitude <= 26.5 &&
+          current.longitude >= 118.0 &&
+          current.longitude <= 122.5
+        ) {
+          const region = extractRegionFromAddress(
+            `${current.formatted_address || ''} ${current.name || ''}`,
+            { lat: current.latitude, lng: current.longitude },
+            current.city
+          );
+          if (
+            region.country === '台灣' &&
+            region.city &&
+            (region.city !== current.city ||
+              (region.district && region.district !== current.district))
+          ) {
+            changes.push(
+              `地區 ${current.city}${current.district || ''} → ${region.city}${region.district}`
+            );
+            current = {
+              ...current,
+              city: region.city,
+              district: region.district || current.district,
+              updated_at: nowIso,
+            };
+          }
+        }
+
+        // 2. Verify category (custom subcategories + built-in 10 categories)
         const res = verifyPlaceCategorySingle(
-          p,
+          current,
           activeCats,
           deletedCategorySubsRef.current,
           nowIso
         );
         if (res) {
-          fixedDetails.push(`${p.name}（${res.oldLabel} → ${res.newLabel}）`);
-          return res.updated;
+          changes.push(`${res.oldLabel} → ${res.newLabel}`);
+          current = res.updated;
         }
-        return p;
+
+        if (changes.length > 0) {
+          fixedDetails.push(`${p.name}（${changes.join('、')}）`);
+        }
+        return current;
       });
 
       try {
