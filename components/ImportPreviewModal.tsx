@@ -21,7 +21,6 @@ import { SavedPlace, CategoryConfig } from '@/types/place';
 import {
   ALL_TAIWAN_CITY_DISTRICTS,
   ALL_TAIWAN_CITIES,
-  getCoordinatesForRegion,
 } from '@/lib/geo-utils';
 import { resolvePlaceDescription } from '@/lib/place-notes';
 
@@ -176,7 +175,8 @@ export function ImportPreviewModal({
     setPlaces((prev) =>
       prev.map((p) => {
         if (p.id !== id) return p;
-        const newCoords = getCoordinatesForRegion(newCity, newDistrict, p.name);
+        // 只改城市/行政區標籤，絕對不動座標：座標是 Google Maps 那根針，
+        // 過去這裡一改行政區就把座標重寫成行政區中心，是大量錯置的主因之一。
         const freshNotes = resolvePlaceDescription(
           p.name,
           newCity,
@@ -192,8 +192,6 @@ export function ImportPreviewModal({
           ...p,
           city: newCity,
           district: newDistrict,
-          latitude: newCoords.lat,
-          longitude: newCoords.lng,
           formatted_address: nextAddr,
           user_notes:
             p.user_notes &&

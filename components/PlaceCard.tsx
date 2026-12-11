@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import { usePlaces } from '@/context/PlacesContext';
 import {
-  getCoordinatesForRegion,
   ALL_TAIWAN_CITY_DISTRICTS,
 } from '@/lib/geo-utils';
 import { resolvePlaceDescription } from '@/lib/place-notes';
@@ -180,11 +179,8 @@ export function PlaceCard({ place }: PlaceCardProps) {
                 value={place.district}
                 onChange={(e) => {
                   const nextDist = e.target.value;
-                  const newCoords = getCoordinatesForRegion(
-                    place.city,
-                    nextDist,
-                    place.name
-                  );
+                  // 只改行政區標籤，絕對不動座標：改個區就把針重寫成行政區中心，
+                  // 是過去大量地點錯置的主因之一。
                   const freshNotes = resolvePlaceDescription(
                     place.name,
                     place.city,
@@ -194,8 +190,6 @@ export function PlaceCard({ place }: PlaceCardProps) {
                   );
                   updatePlaceInline(place.id, {
                     district: nextDist,
-                    latitude: newCoords.lat,
-                    longitude: newCoords.lng,
                     user_notes: freshNotes,
                   });
                 }}

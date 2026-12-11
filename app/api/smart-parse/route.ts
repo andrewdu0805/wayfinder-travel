@@ -525,18 +525,30 @@ export async function POST(req: NextRequest) {
       expandedUrl = targetUrl;
       const isShortUrl = /goo\.gl|maps\.app/i.test(targetUrl);
       if (isShortUrl || !urlDetectedCoords) {
-        try {
-          const res = await fetch(targetUrl, {
-            method: 'GET',
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-              'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
-            },
-            redirect: 'follow',
-            signal: AbortSignal.timeout(3500),
-          });
-
+        // 短連結展開失敗是座標錯置的主因之一：展開不到座標就會掉回行政區中心。
+        // 給 8 秒逾時，失敗再重試一次，兩次都失敗才走文字解析備援。
+        let res: Response | null = null;
+        for (let attempt = 0; attempt < 2 && !res; attempt++) {
+          try {
+            res = await fetch(targetUrl, {
+              method: 'GET',
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
+              },
+              redirect: 'follow',
+              signal: AbortSignal.timeout(8000),
+            });
+          } catch {
+            res = null;
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 800));
+            }
+          }
+        }
+        if (res) {
+          try {
           const finalUrl = res.url || targetUrl;
           expandedUrl = finalUrl;
           const decodedUrl = decodeURIComponent(finalUrl);
@@ -622,6 +634,7 @@ export async function POST(req: NextRequest) {
         } catch {
           // Fall back to text parsing if network request is blocked or times out
         }
+        } // end if (res)
       }
     }
 

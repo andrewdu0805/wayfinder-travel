@@ -817,11 +817,25 @@ export async function enrichPlaceFromGoogleMapsUrl(
           const hadExactUrlCoords = Boolean(
             extractCoordsFromGoogleMapsUrl(basePlace.google_maps_url || '')
           );
-          const topAddr = String(top.formattedAddress || '').replace(/臺/g, '台');
-          const normNextCity = (next.city || '').replace(/臺/g, '台');
-          const isSameCity = Boolean(normNextCity && topAddr.includes(normNextCity));
-          const maxAllowedDistM =
-            hadExactUrlCoords && !isSameCity ? 5000 : 25000;
+          // 漂移上限收緊：過去同一城市放寬到 25 公里，是分店抓錯（文化店/創始店）的主因。
+          // 有連結精確座標時只允許 5 公里內修正；座標本身就是行政區中心估算值時只允許 2 公里。
+          const maxAllowedDistM = hadExactUrlCoords ? 5000 : 2000;
+          // 店名比對：文字搜尋回傳的第一筆不一定是同一家分店（例如三大牛肉火鍋文化店 vs 創始店），
+          // 名稱對不上時絕對不採信其座標，只採信 Place Details（place_id 精確命中）回傳的座標。
+          const normalizeName = (s: string) =>
+            String(s || '')
+              .replace(/臺/g, '台')
+              .replace(/[\s()（）\-–—・·,.、'’"「」]/g, '')
+              .toLowerCase();
+          const wantName = normalizeName(next.name);
+          const gotName = normalizeName(top.displayName?.text || '');
+          const isNameMatch =
+            matchedViaPlaceDetails ||
+            Boolean(
+              wantName &&
+                gotName &&
+                (gotName.includes(wantName) || wantName.includes(gotName))
+            );
           let isDrifted = false;
           if (
             !matchedViaPlaceDetails &&
@@ -839,6 +853,11 @@ export async function enrichPlaceFromGoogleMapsUrl(
             if (distM > maxAllowedDistM) {
               isDrifted = true;
             }
+          }
+          if (!matchedViaPlaceDetails && !isNameMatch) {
+            isDrifted = true;
+            (next as SavedPlace & { _syncDiagnostic?: string })._syncDiagnostic =
+              `⚠️ Google 回傳「${top.displayName?.text || ''}」與「${next.name}」名稱不符，已略過其座標以避免抓錯分店`;
           }
 
           if (isDrifted) {
