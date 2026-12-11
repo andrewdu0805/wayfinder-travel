@@ -114,6 +114,12 @@ export function resolvePlaceFromGoogleMapsUrl(
     ? { lat: effectiveCoords.lat, lng: effectiveCoords.lng }
     : getCoordinatesForRegion(region.city, region.district, cleanName);
 
+  // 座標可信度標記：連結裡沒有精確座標時，這裡用的是行政區中心當暫位點，
+  // 絕對不是店家真正的位置（這就是過去大量地點被錯置到行政區中心的原因）。
+  // 呼叫端（enricher / 匯入預覽）必須用 Google Places API 以店名+地址核對後才可視為正確，
+  // 否則要在卡片上顯示此警示，請使用者手動校正。
+  const coordsAreEstimated = !effectiveCoords;
+
   // Landmark Safeguard: Tainan West Market (西市場 / 大菜市)
   if (
     (cleanName.includes('西市場') || cleanName.includes('大菜市')) &&
@@ -161,7 +167,7 @@ export function resolvePlaceFromGoogleMapsUrl(
 
   const nowIso = new Date().toISOString();
 
-  return {
+  const resolved: SavedPlace & { _syncDiagnostic?: string } = {
     id: `gmaps-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     google_place_id: placeId,
     name: cleanName,
@@ -193,5 +199,13 @@ export function resolvePlaceFromGoogleMapsUrl(
     hours_updated_at: nowIso,
     created_at: nowIso,
     updated_at: nowIso,
+    ...(coordsAreEstimated
+      ? {
+          _syncDiagnostic:
+            '⚠️ 此連結未含精確座標，暫用行政區中心定位，位置可能不準，請用 Google Maps 連結重新匯入或手動校正',
+        }
+      : {}),
   };
+
+  return resolved;
 }
