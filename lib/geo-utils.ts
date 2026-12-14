@@ -1661,8 +1661,11 @@ export function extractRegionFromAddress(
 
       return {
         country: '台灣',
-        city: nearestCity || '台南市',
-        district: nearestDist || '中西區',
+        ...normalizeTaiwanCityDistrict(
+          nearestCity || '台南市',
+          nearestDist || '中西區',
+          '台灣'
+        ),
       };
     }
   }
@@ -1813,8 +1816,21 @@ export function extractRegionFromAddress(
 
   return {
     country: '台灣',
-    city: cityRaw,
-    district,
+    ...normalizeTaiwanCityDistrict(cityRaw, district, '台灣'),
+  };
+}
+
+export function normalizeTaiwanCityDistrict(
+  city: string,
+  district: string,
+  country = '台灣'
+): { city: string; district: string } {
+  if (country === '日本') {
+    return { city: (city || '').trim(), district: (district || '').trim() };
+  }
+  return {
+    city: (city || '').replace(/臺/g, '台').trim(),
+    district: (district || '').replace(/臺/g, '台').trim(),
   };
 }
 

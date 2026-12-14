@@ -29,6 +29,7 @@ import {
   getCoordinatesForRegion,
   inferPlaceCategoryByName,
   isTaiwaneseStreetFood,
+  normalizeTaiwanCityDistrict,
   separateNameAndAddress,
 } from '@/lib/geo-utils';
 import { resolvePlaceDescription } from '@/lib/place-notes';
@@ -214,13 +215,18 @@ function placeToSupabaseRow(p: SavedPlace) {
       ? p.longitude
       : 120.2008;
   const nowIso = new Date().toISOString();
+  const normSb = normalizeTaiwanCityDistrict(
+    p.city || '台南市',
+    p.district || '',
+    p.country || '台灣'
+  );
   return {
     google_place_id: toCanonicalGooglePlaceId(p),
     name: p.name,
     formatted_address: p.formatted_address || '',
     country: p.country || '台灣',
-    city: p.city || '台南市',
-    district: p.district || '',
+    city: normSb.city || '台南市',
+    district: normSb.district,
     location: `SRID=4326;POINT(${lng} ${lat})`,
     primary_category: p.primary_category || 'restaurant',
     sub_category: p.sub_category || 'meal',
@@ -260,14 +266,21 @@ function supabaseRowToPlace(row: Record<string, unknown>): SavedPlace {
       ? row.business_status
       : 'OPERATIONAL';
 
+  const rowCountry = String(row.country || '台灣');
+  const normRowRegion = normalizeTaiwanCityDistrict(
+    String(row.city || '台南市'),
+    String(row.district || ''),
+    rowCountry
+  );
+
   return {
     id: String(row.id || `sb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
     google_place_id: String(row.google_place_id || row.id || ''),
     name: String(row.name || '未命名地點'),
     formatted_address: String(row.formatted_address || ''),
-    country: String(row.country || '台灣'),
-    city: String(row.city || '台南市'),
-    district: String(row.district || ''),
+    country: rowCountry,
+    city: normRowRegion.city || '台南市',
+    district: normRowRegion.district,
     latitude:
       typeof row.latitude === 'number'
         ? row.latitude
@@ -464,6 +477,14 @@ export function sanitizePlaceRecord(p: SavedPlace): SavedPlace {
     nextCity = reg.city;
     nextDist = reg.district;
   }
+
+  const normalizedRegion = normalizeTaiwanCityDistrict(
+    nextCity,
+    nextDist,
+    reg.country || p.country || '台灣'
+  );
+  nextCity = normalizedRegion.city;
+  nextDist = normalizedRegion.district;
 
   // Self-heal invalid district === city (e.g. 桃園市・桃園市 -> 桃園市・桃園區)
   if (nextDist && nextCity && nextDist === nextCity) {
@@ -1625,9 +1646,21 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
         throw new Error(formatSbErr('拉取雲端分類失敗', pullCatsErr));
       }
 
-      const remotePlaces: SavedPlace[] = (remotePlaceRows || []).map((row) =>
-        supabaseRowToPlace(row as Record<string, unknown>)
-      );
+      const dirtyRemoteRegionKeys = new Set<string>();
+      const remotePlaces: SavedPlace[] = (remotePlaceRows || []).map((raw) => {
+        const row = raw as Record<string, unknown>;
+        const rawCountry = String(row.country || '台灣');
+        const rawCity = String(row.city || '');
+        const rawDist = String(row.district || '');
+        const mapped = supabaseRowToPlace(row);
+        if (
+          rawCountry !== '日本' &&
+          (rawCity.includes('臺') || rawDist.includes('臺'))
+        ) {
+          dirtyRemoteRegionKeys.add(toCanonicalGooglePlaceId(mapped));
+        }
+        return mapped;
+      });
       const remoteCategories: CategoryConfig[] = (remoteCatRows || []).map(
         (row) => ({
           id: String(row.id),
@@ -1699,7 +1732,14 @@ export function PlacesProvider({ children }: { children: React.ReactNode }) {
             if (remoteTs > localTs + 1000) {
               pulledCount += 1;
             }
+            if (dirtyRemoteRegionKeys.has(key)) {
+              placesToPushMap.set(key, remote);
+            }
           }
+        }
+        if (dirtyRemoteRegionKeys.has(key) && !placesToPushMap.has(key)) {
+          const chosen = mergedPlacesMap.get(key);
+          if (chosen) placesToPushMap.set(key, chosen);
         }
       }
 
