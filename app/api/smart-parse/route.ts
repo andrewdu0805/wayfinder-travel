@@ -516,6 +516,7 @@ export async function POST(req: NextRequest) {
     let urlDetectedAddress: string | undefined;
     let urlDetectedCoords: { lat: number; lng: number } | undefined =
       extractCoordsFromGoogleMapsUrl(rawInput) || undefined;
+    let urlHasExactPin = Boolean(extractCoordsFromGoogleMapsUrl(rawInput, true));
     let expandedUrl = '';
 
     // Step 1: Detect Google Maps short URLs or desktop URLs and extract destination metadata
@@ -557,6 +558,9 @@ export async function POST(req: NextRequest) {
           const extractedFromFinal = extractCoordsFromGoogleMapsUrl(decodedUrl);
           if (extractedFromFinal) {
             urlDetectedCoords = extractedFromFinal;
+            if (extractCoordsFromGoogleMapsUrl(decodedUrl, true)) {
+              urlHasExactPin = true;
+            }
           }
 
           // 1. Parse HTML title tag (e.g. <title>阿蓮牛肉湯 - Google 地圖</title>)
@@ -1075,8 +1079,13 @@ ${resolvedInput}`,
             const top = placesData.places?.[0];
             if (top) {
               let isCrossCityDrift = false;
-              if (urlDetectedCoords && top.location?.latitude && top.location?.longitude) {
-                // If top result is more than 8km away from our pin coordinates, reject cross-city drift!
+              if (
+                urlHasExactPin &&
+                urlDetectedCoords &&
+                top.location?.latitude &&
+                top.location?.longitude
+              ) {
+                // If top result is more than 8km away from our exact pin coordinates, reject cross-city drift!
                 const distKm = Math.hypot(
                   (top.location.latitude - urlDetectedCoords.lat) * 111,
                   (top.location.longitude - urlDetectedCoords.lng) * 102
@@ -1086,10 +1095,10 @@ ${resolvedInput}`,
                 }
               }
 
-              // Also check if top's address belongs to a completely different city than our targetCity
-              if (top.formattedAddress && targetCity) {
+              // Also check if top's address belongs to a completely different city than an EXPLICITLY specified city
+              if (top.formattedAddress && explicitRegion.city) {
                 const foundCityInTop = extractRegionFromAddress(top.formattedAddress).city;
-                if (foundCityInTop && targetCity && foundCityInTop !== targetCity) {
+                if (foundCityInTop && foundCityInTop !== explicitRegion.city) {
                   isCrossCityDrift = true;
                 }
               }
@@ -1198,6 +1207,45 @@ ${resolvedInput}`,
           }
         } catch {
           // ignore network timeout in serverless
+        }
+      }
+
+      // Free street-level Nominatim geocoding when we have a real street address but no exact pin coordinates
+      if (
+        !hasExactCoords &&
+        formattedAddress &&
+        /[路街段巷弄號]/.test(formattedAddress)
+      ) {
+        try {
+          const cleanGeoQuery = formattedAddress
+            .replace(/^\d{3,6}\s*/, '')
+            .replace(/[（(][^）)]*[）)]/g, '')
+            .trim();
+          const nomRes = await fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+              cleanGeoQuery
+            )}`,
+            {
+              headers: {
+                'User-Agent': 'WayfinderTravelApp/1.0',
+                'Accept-Language': 'zh-TW',
+              },
+              signal: AbortSignal.timeout(2200),
+            }
+          );
+          if (nomRes.ok) {
+            const nomData = await nomRes.json();
+            const first = Array.isArray(nomData) ? nomData[0] : null;
+            const nLat = first ? parseFloat(first.lat) : NaN;
+            const nLng = first ? parseFloat(first.lon) : NaN;
+            if (!isNaN(nLat) && !isNaN(nLng) && Math.abs(nLat) <= 85) {
+              lat = nLat;
+              lng = nLng;
+              hasExactCoords = true;
+            }
+          }
+        } catch {
+          // keep fallback coordinates on timeout
         }
       }
 

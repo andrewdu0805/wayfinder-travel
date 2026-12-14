@@ -413,8 +413,17 @@ export function sanitizePlaceRecord(p: SavedPlace): SavedPlace {
     decodedUrlText = p.google_maps_url || '';
   }
 
-  // 1. If google_maps_url contains an S2CellId (!1s0x34...:0x...) or @lat,lng, extract exact building coordinates!
-  const urlCoords = extractCoordsFromGoogleMapsUrl(p.google_maps_url || '');
+  // 1. If google_maps_url contains an EXACT pin (!3d!4d or S2CellId !1s0x34...:0x...), use exact building coordinates!
+  // Never overwrite existing coordinates (especially ChIJ Places API coords) with a mere @lat,lng viewport center!
+  const exactPinCoords = extractCoordsFromGoogleMapsUrl(
+    p.google_maps_url || '',
+    true
+  );
+  const urlCoords =
+    exactPinCoords ||
+    (!nextLat || !nextLng
+      ? extractCoordsFromGoogleMapsUrl(p.google_maps_url || '', false)
+      : null);
   if (urlCoords) {
     nextLat = urlCoords.lat;
     nextLng = urlCoords.lng;

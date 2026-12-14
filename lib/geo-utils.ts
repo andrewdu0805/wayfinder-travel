@@ -778,7 +778,8 @@ export function s2CellIdToLatLng(
  * !3d<lat>!4d<lng>, @<lat>,<lng>, and /search/<lat>,<lng>)
  */
 export function extractCoordsFromGoogleMapsUrl(
-  textOrUrl: string
+  textOrUrl: string,
+  exactPinOnly = false
 ): { lat: number; lng: number } | null {
   if (!textOrUrl) return null;
   let str = textOrUrl;
@@ -803,13 +804,15 @@ export function extractCoordsFromGoogleMapsUrl(
     if (decoded) return decoded;
   }
 
-  // 3. @<lat>,<lng>
-  const atMatch = str.match(/@([0-9.-]+),([0-9.-]+)/);
-  if (atMatch) {
-    const lat = parseFloat(atMatch[1]);
-    const lng = parseFloat(atMatch[2]);
-    if (!isNaN(lat) && !isNaN(lng) && Math.abs(lat) <= 85) {
-      return { lat, lng };
+  // 3. @<lat>,<lng> (this is the map viewport center, NOT always the store pin!)
+  if (!exactPinOnly) {
+    const atMatch = str.match(/@([0-9.-]+),([0-9.-]+)/);
+    if (atMatch) {
+      const lat = parseFloat(atMatch[1]);
+      const lng = parseFloat(atMatch[2]);
+      if (!isNaN(lat) && !isNaN(lng) && Math.abs(lat) <= 85) {
+        return { lat, lng };
+      }
     }
   }
 

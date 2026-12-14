@@ -813,9 +813,9 @@ export async function enrichPlaceFromGoogleMapsUrl(
 
       if (top) {
         {
-          // Never drift-reject an exact Place Details match; for text search, allow up to 25km if same city
+          // Never drift-reject an exact Place Details match; only reject text search drift if basePlace had exact pin coords
           const hadExactUrlCoords = Boolean(
-            extractCoordsFromGoogleMapsUrl(basePlace.google_maps_url || '')
+            extractCoordsFromGoogleMapsUrl(basePlace.google_maps_url || '', true)
           );
           const topAddr = String(top.formattedAddress || '').replace(/臺/g, '台');
           const normNextCity = (next.city || '').replace(/臺/g, '台');
@@ -825,6 +825,7 @@ export async function enrichPlaceFromGoogleMapsUrl(
           let isDrifted = false;
           if (
             !matchedViaPlaceDetails &&
+            hadExactUrlCoords &&
             next.latitude &&
             next.longitude &&
             top.location?.latitude &&
